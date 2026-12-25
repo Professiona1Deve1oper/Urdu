@@ -1,0 +1,97 @@
+//! Runs the engine on a thread of its own, handling one request at a time.
+//!
+//! Two orders can therefore never spend the same cash. Requests that arrive together share one
+//! commit, and nobody gets an answer until the commit is on disk.
+
+use std::{
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use thiserror::Error;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::{
+    domain::{Engine, Quote},
+    journal::Journal,
+};
+
+const QUEUE: usize = 1_024;
+const MAX_BATCH: usize = 256;
+
+type Reply = Box<dyn FnOnce() + Send>;
+type Job = Box<dyn FnOnce(&mut Engine) -> Reply + Send>;
+
+#[derive(Clone)]
+pub struct Desk {
+    jobs: mpsc::Sender<Job>,
+}
+
+/// The engine stopped because it could not save. Restarting recovers from the journal.
+#[derive(Debug, Error)]
+#[error("the order engine is not running")]
+pub struct Stopped;
+
+impl Desk {
+    /// Rebuilds the engine from the journal and starts it.
+    pub fn start(journal: Journal) -> rusqlite::Result<Self> {
+        let mut engine = Engine::replay(journal.events()?);
+        for quote in journal.quotes()? {
+            if let Err(error) = engine.update_quote(quote) {
+                eprintln!("skipped a saved quote: {error}");
+            }
+        }
+        let (jobs, inbox) = mpsc::channel(QUEUE);
+        thread::spawn(move || run(engine, journal, inbox));
+        Ok(Desk { jobs })
+    }
+
+    pub async fn call<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Engine) -> T + Send + 'static,
+    ) -> Result<T, Stopped> {
+        let (sender, receiver) = oneshot::channel();
+        let job: Job = Box::new(move |engine| {
+            let answer = work(engine);
+            Box::new(move || {
+                // The caller may have gone away, but the work is done and saved either way.
+                let _ = sender.send(answer);
+            })
+        });
+        self.jobs.send(job).await.map_err(|_| Stopped)?;
+        receiver.await.map_err(|_| Stopped)
+    }
+}
+
+fn run(mut engine: Engine, mut journal: Journal, mut inbox: mpsc::Receiver<Job>) {
+    let mut saved_quotes: Vec<Quote> = engine.quotes().cloned().collect();
+    while let Some(first) = inbox.blocking_recv() {
+        engine.set_time(now());
+        let mut replies = vec![first(&mut engine)];
+        while replies.len() < MAX_BATCH {
+            let Ok(job) = inbox.try_recv() else { break };
+            replies.push(job(&mut engine));
+        }
+
+        let events = engine.take_unsaved();
+        let quotes: Vec<Quote> = engine.quotes().cloned().collect();
+        let changed = quotes.iter().filter(|quote| !saved_quotes.contains(quote));
+        if !events.is_empty() || quotes != saved_quotes {
+            if let Err(error) = journal.save(&events, changed) {
+                // Memory is now ahead of the disk. Stop instead of confirming unsaved orders.
+                eprintln!("could not save to the journal, stopping the engine: {error}");
+                return;
+            }
+            saved_quotes = quotes;
+        }
+        for reply in replies {
+            reply();
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}

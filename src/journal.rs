@@ -1,0 +1,81 @@
+//! Saves events, and the latest quotes, in SQLite.
+
+use std::path::Path;
+
+use rusqlite::{Connection, Result, params};
+
+use crate::domain::{Quote, Recorded};
+
+pub struct Journal {
+    db: Connection,
+}
+
+impl Journal {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        // One process owns the file: a second engine writing to it would corrupt the sequence.
+        db.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        // Every commit reaches the disk before anyone is told that their order was accepted.
+        db.pragma_update(None, "synchronous", "FULL")?;
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;
+             CREATE TABLE IF NOT EXISTS quotes (symbol TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+             COMMIT;",
+        )?;
+        Ok(Journal { db })
+    }
+
+    pub fn events(&self) -> Result<Vec<Recorded>> {
+        self.read("SELECT body FROM events ORDER BY seq")
+    }
+
+    pub fn quotes(&self) -> Result<Vec<Quote>> {
+        self.read("SELECT body FROM quotes ORDER BY symbol")
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(&self, sql: &str) -> Result<Vec<T>> {
+        let mut statement = self.db.prepare(sql)?;
+        let rows = statement.query_map([], |row| {
+            let body: String = row.get(0)?;
+            serde_json::from_str(&body).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Saves everything in one transaction: all of it or none of it.
+    pub fn save<'a>(
+        &mut self,
+        events: &[Recorded],
+        quotes: impl Iterator<Item = &'a Quote>,
+    ) -> Result<()> {
+        let transaction = self.db.transaction()?;
+        {
+            let mut insert =
+                transaction.prepare_cached("INSERT INTO events (seq, body) VALUES (?1, ?2)")?;
+            for event in events {
+                insert.execute(params![event.seq as i64, to_json(event)?])?;
+            }
+            let mut upsert = transaction.prepare_cached(
+                "INSERT INTO quotes (symbol, body) VALUES (?1, ?2)
+                 ON CONFLICT (symbol) DO UPDATE SET body = excluded.body",
+            )?;
+            for quote in quotes {
+                upsert.execute(params![quote.symbol, to_json(quote)?])?;
+            }
+        }
+        transaction.commit()
+    }
+}
+
+fn to_json(value: &impl serde::Serialize) -> Result<String> {
+    serde_json::to_string(value)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+}
