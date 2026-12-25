@@ -57,6 +57,15 @@ async fn get(app: &Router, path: &str) -> Value {
     body
 }
 
+async fn download(app: &Router, path: &str) -> String {
+    let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/csv; charset=utf-8");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
 fn limit_order(id: &str, qty: u64, price: &str) -> Value {
     json!({
         "account": 1, "client_order_id": id, "symbol": "NOVA", "side": "buy",
@@ -291,4 +300,14 @@ async fn repos_risk_and_the_calendar_work_over_http() {
     assert!(performance["volatility"].is_number());
     let activity = get(&app, "/api/accounts/1/activity").await;
     assert_eq!(activity[0]["event"]["type"], "repo_closed");
+
+    // The bonds were bought on the first day, although nine days have passed.
+    let trades = download(&app, "/api/accounts/1/trades.csv").await;
+    let rows: Vec<&str> = trades.lines().collect();
+    assert!(rows.len() >= 2 && rows[1].starts_with("2027-01-04,"), "{trades}");
+    let columns = rows[0].split(',').count();
+    assert!(rows.iter().all(|row| row.split(',').count() == columns), "{trades}");
+    assert!(rows[1].contains(",GOV-JAN37,") && rows[1].contains(",Buy,"), "{trades}");
+    let days = download(&app, "/api/accounts/1/days.csv").await;
+    assert_eq!(days.lines().count(), 7, "{days}");
 }

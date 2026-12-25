@@ -667,6 +667,7 @@ function showActivity(list) {
 const percentText = (number) => (number > 0 ? '+' : '') + number.toFixed(2) + '%';
 const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
 function showPerformance({ days, best, worst, total_return, largest_fall, volatility }) {
+  for (const name of ['trades', 'days']) $(name + '-file').href = `/api/accounts/${account}/${name}.csv`;
   const change = (d) => (d ? `${signed(d.change)} (${percentText(d.percent)})` : '–');
   show('performance-totals', el('dl', 'totals-row',
     total('Return so far', percentText(total_return), profitClass(total_return)),

@@ -7,6 +7,7 @@
 //! * [`market`] is the simulated market, and [`scenario`] asks what would happen if it moved.
 //! * [`performance`] looks back at how an account has done.
 //! * [`strategy`] shows what options and shares earn together.
+//! * [`export`] writes files for spreadsheets.
 //! * [`bot`] is an optional trading bot with an account of its own.
 //! * [`api`] is the HTTP interface.
 
@@ -14,6 +15,7 @@ pub mod api;
 pub mod bot;
 pub mod desk;
 pub mod domain;
+pub mod export;
 pub mod journal;
 pub mod market;
 pub mod performance;

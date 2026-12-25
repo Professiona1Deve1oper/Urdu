@@ -49,6 +49,8 @@ pub struct Engine {
     now: u64,
     seq: u64,
     pub(super) date: Date,
+    /// Every trading day, with the number of the event that started it.
+    days: Vec<(u64, Date)>,
     pub(super) instruments: BTreeMap<String, Instrument>,
     pub(super) delisted: BTreeSet<String>,
     pub(super) accounts: BTreeMap<AccountId, Account>,
@@ -628,6 +630,12 @@ impl Engine {
         self.date
     }
 
+    /// The trading day on which an event happened.
+    pub fn date_of(&self, seq: u64) -> Date {
+        let started = self.days.partition_point(|(first, _)| *first <= seq);
+        started.checked_sub(1).map_or(self.date, |last| self.days[last].1)
+    }
+
     pub fn account(&self, id: AccountId) -> Result<&Account, Error> {
         self.accounts.get(&id).ok_or(Error::NotFound("account"))
     }
@@ -711,7 +719,10 @@ impl Engine {
     fn apply(&mut self, recorded: &Recorded) {
         self.seq = recorded.seq;
         match &recorded.event {
-            Event::DayStarted { date } => self.date = *date,
+            Event::DayStarted { date } => {
+                self.date = *date;
+                self.days.push((recorded.seq, *date));
+            }
             Event::DayClosed { account, statement } => {
                 self.statements.entry(*account).or_default().push(*statement);
             }

@@ -24,6 +24,7 @@ use crate::{
         Money, Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates, Recorded, Repo,
         RepoId, Side, Status, TimeInForce,
     },
+    export,
     market::{self, BondFigures, Dividend, Point, SharedHistory, Shock, Theory, View},
     performance::{self, Performance},
     pricing::Greeks,
@@ -62,6 +63,8 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/activity", get(activity))
         .route("/api/accounts/{id}/risk", get(risk))
         .route("/api/accounts/{id}/performance", get(performance))
+        .route("/api/accounts/{id}/trades.csv", get(trades_file))
+        .route("/api/accounts/{id}/days.csv", get(days_file))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
         .route("/api/accounts/{id}/payoff", get(held_payoff))
         .route("/api/strategies", post(place_strategy))
@@ -786,6 +789,25 @@ async fn activity(State(desk): State<Desk>, id: Id) -> ApiResult<Json<Vec<Record
 async fn performance(State(desk): State<Desk>, id: Id) -> ApiResult<Json<Performance>> {
     let Path(id) = id?;
     Ok(Json(desk.call(move |engine| performance::of(engine, id)).await??))
+}
+
+async fn trades_file(State(desk): State<Desk>, id: Id) -> ApiResult<Response> {
+    let Path(id) = id?;
+    Ok(file("trades.csv", desk.call(move |engine| export::trades(engine, id)).await??))
+}
+
+async fn days_file(State(desk): State<Desk>, id: Id) -> ApiResult<Response> {
+    let Path(id) = id?;
+    Ok(file("days.csv", desk.call(move |engine| export::days(engine, id)).await??))
+}
+
+/// Makes the browser save the answer instead of showing it.
+fn file(name: &str, text: String) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+    ];
+    (headers, text).into_response()
 }
 
 async fn risk(State(desk): State<Desk>, id: Id) -> ApiResult<Json<RiskReport>> {

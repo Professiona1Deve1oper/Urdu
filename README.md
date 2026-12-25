@@ -143,6 +143,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
 | `GET /api/accounts/{id}/activity` | Settlements, coupons, dividends, repos and margin calls, newest first |
 | `GET /api/accounts/{id}/performance` | The value at the end of each day, with the best and worst days |
+| `GET /api/accounts/{id}/trades.csv`, `.../days.csv` | All trades or days as a file for a spreadsheet |
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
 | `POST /api/strategies` | Trade several parts together: `{"account": 1, "client_order_id": "s1", "legs": [{"symbol": "NOVA", "qty": 100}, ...]}`, with negative quantities to sell |
