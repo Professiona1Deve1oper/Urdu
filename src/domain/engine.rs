@@ -20,47 +20,15 @@ const MAX_FEE_BPS: u32 = 1_000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    AccountOpened {
-        account: AccountId,
-        name: String,
-        deposit: Money,
-        limits: Limits,
-    },
-    TradingHalted {
-        account: AccountId,
-        reason: String,
-    },
-    TradingResumed {
-        account: AccountId,
-    },
-    OrderAccepted {
-        order: OrderId,
-        request: OrderRequest,
-    },
-    OrderRejected {
-        order: OrderId,
-        request: OrderRequest,
-        reason: String,
-    },
-    OrderAmended {
-        order: OrderId,
-        qty: Qty,
-        pricing: Pricing,
-    },
-    OrderFilled {
-        order: OrderId,
-        qty: Qty,
-        price: Price,
-        fee: Money,
-    },
-    OrderCanceled {
-        order: OrderId,
-        reason: String,
-    },
-    OrderExpired {
-        order: OrderId,
-        reason: String,
-    },
+    AccountOpened { account: AccountId, name: String, deposit: Money, limits: Limits },
+    TradingHalted { account: AccountId, reason: String },
+    TradingResumed { account: AccountId },
+    OrderAccepted { order: OrderId, request: OrderRequest },
+    OrderRejected { order: OrderId, request: OrderRequest, reason: String },
+    OrderAmended { order: OrderId, qty: Qty, pricing: Pricing },
+    OrderFilled { order: OrderId, qty: Qty, price: Price, fee: Money },
+    OrderCanceled { order: OrderId, reason: String },
+    OrderExpired { order: OrderId, reason: String },
 }
 
 impl Event {
@@ -170,9 +138,7 @@ impl Engine {
             return invalid("the account name must have 1 to 80 characters");
         }
         if deposit < Money::ZERO || deposit > MAX_DEPOSIT {
-            return invalid(format!(
-                "the deposit must be between 0.00 and {MAX_DEPOSIT}"
-            ));
+            return invalid(format!("the deposit must be between 0.00 and {MAX_DEPOSIT}"));
         }
         if limits.max_order_qty > MAX_ORDER_QTY
             || limits.max_position > MAX_POSITION
@@ -184,12 +150,7 @@ impl Engine {
             ));
         }
         let account = self.accounts.len() as AccountId + 1;
-        self.record(Event::AccountOpened {
-            account,
-            name: name.to_owned(),
-            deposit,
-            limits,
-        });
+        self.record(Event::AccountOpened { account, name: name.to_owned(), deposit, limits });
         Ok(account)
     }
 
@@ -204,10 +165,7 @@ impl Engine {
         };
         self.record(Event::TradingHalted { account, reason });
         for order in self.open_orders(account) {
-            self.record(Event::OrderCanceled {
-                order,
-                reason: "trading was halted".into(),
-            });
+            self.record(Event::OrderCanceled { order, reason: "trading was halted".into() });
         }
         Ok(())
     }
@@ -235,10 +193,7 @@ impl Engine {
             return invalid("a market order trades immediately, so use ioc or fok");
         }
         let account = self.account(request.account)?;
-        let quote = self
-            .quotes
-            .get(&request.symbol)
-            .ok_or(Error::NotFound("symbol"))?;
+        let quote = self.quotes.get(&request.symbol).ok_or(Error::NotFound("symbol"))?;
 
         let key = (request.account, request.client_order_id.clone());
         if let Some(&existing) = self.by_client_id.get(&key) {
@@ -252,23 +207,12 @@ impl Engine {
         let id = self.orders.len() as OrderId + 1;
         let order = Order::new(id, request.clone());
         let reserved = self.reserved(request.account, &request.symbol, None);
-        let checked = risk::check(
-            account,
-            reserved,
-            quote,
-            &order,
-            request.qty,
-            request.pricing,
-        );
+        let checked = risk::check(account, reserved, quote, &order, request.qty, request.pricing);
         match checked {
             // Rejected orders are kept too: a record of what was refused, and why.
             Err(rejection) => {
                 let reason = rejection.to_string();
-                self.record(Event::OrderRejected {
-                    order: id,
-                    request,
-                    reason,
-                });
+                self.record(Event::OrderRejected { order: id, request, reason });
             }
             Ok(()) => {
                 self.record(Event::OrderAccepted { order: id, request });
@@ -280,10 +224,7 @@ impl Engine {
 
     pub fn cancel(&mut self, id: OrderId) -> Result<(), Error> {
         self.open_order(id)?;
-        self.record(Event::OrderCanceled {
-            order: id,
-            reason: "canceled by the trader".into(),
-        });
+        self.record(Event::OrderCanceled { order: id, reason: "canceled by the trader".into() });
         Ok(())
     }
 
@@ -311,18 +252,11 @@ impl Engine {
         validate_pricing(pricing)?;
         let request = &order.request;
         let account = self.account(request.account)?;
-        let quote = self
-            .quotes
-            .get(&request.symbol)
-            .ok_or(Error::NotFound("symbol"))?;
+        let quote = self.quotes.get(&request.symbol).ok_or(Error::NotFound("symbol"))?;
         let reserved = self.reserved(request.account, &request.symbol, Some(id));
         risk::check(account, reserved, quote, order, qty, pricing)?;
 
-        self.record(Event::OrderAmended {
-            order: id,
-            qty,
-            pricing,
-        });
+        self.record(Event::OrderAmended { order: id, qty, pricing });
         self.trade(id);
         Ok(())
     }
@@ -339,10 +273,7 @@ impl Engine {
             .into_iter()
             .collect();
         for &order in &expiring {
-            self.record(Event::OrderExpired {
-                order,
-                reason: "the session closed".into(),
-            });
+            self.record(Event::OrderExpired { order, reason: "the session closed".into() });
         }
         expiring.len()
     }
@@ -395,11 +326,7 @@ impl Engine {
 
         let price = quote.price_for(side);
         let marketable = order.is_marketable_at(price);
-        let mut qty = if marketable {
-            order.remaining().min(quote.size_for(side))
-        } else {
-            0
-        };
+        let mut qty = if marketable { order.remaining().min(quote.size_for(side)) } else { 0 };
         if time_in_force == TimeInForce::Fok && qty < order.remaining() {
             qty = 0;
         }
@@ -407,12 +334,7 @@ impl Engine {
             let fee_bps = self.accounts[&order.request.account].limits.fee_bps;
             let fee = order.next_fee(price.notional(qty), fee_bps);
             quote.take(side, qty);
-            self.record(Event::OrderFilled {
-                order: id,
-                qty,
-                price,
-                fee,
-            });
+            self.record(Event::OrderFilled { order: id, qty, price, fee });
         }
         if self.orders[&id].status.is_open() && !time_in_force.can_rest() {
             let reason = match (marketable, time_in_force) {
@@ -420,10 +342,7 @@ impl Engine {
                 (true, TimeInForce::Fok) => "not enough shares to fill it completely",
                 (true, _) => "no more shares available at this price",
             };
-            self.record(Event::OrderCanceled {
-                order: id,
-                reason: reason.into(),
-            });
+            self.record(Event::OrderCanceled { order: id, reason: reason.into() });
         }
     }
 
@@ -462,15 +381,8 @@ impl Engine {
             .iter()
             .map(|(symbol, position)| {
                 // Shares are worth what they could be sold for now, which is the bid.
-                let Position {
-                    qty,
-                    cost,
-                    realized,
-                } = *position;
-                let market_value = self
-                    .quotes
-                    .get(symbol)
-                    .map_or(cost, |q| q.bid.notional(qty));
+                let Position { qty, cost, realized } = *position;
+                let market_value = self.quotes.get(symbol).map_or(cost, |q| q.bid.notional(qty));
                 let unrealized = market_value - cost;
                 PositionSummary {
                     symbol: symbol.clone(),
@@ -509,12 +421,7 @@ impl Engine {
     }
 
     fn open_orders(&self, account: AccountId) -> Vec<OrderId> {
-        self.open_by_account
-            .get(&account)
-            .into_iter()
-            .flatten()
-            .copied()
-            .collect()
+        self.open_by_account.get(&account).into_iter().flatten().copied().collect()
     }
 
     fn reserved(&self, account: AccountId, symbol: &str, except: Option<OrderId>) -> Reserved {
@@ -543,11 +450,7 @@ impl Engine {
     // ---- Events ----
 
     fn record(&mut self, event: Event) {
-        let recorded = Recorded {
-            seq: self.seq + 1,
-            at: self.now,
-            event,
-        };
+        let recorded = Recorded { seq: self.seq + 1, at: self.now, event };
         self.apply(&recorded);
         self.unsaved.push(recorded);
     }
@@ -555,12 +458,7 @@ impl Engine {
     fn apply(&mut self, recorded: &Recorded) {
         self.seq = recorded.seq;
         match &recorded.event {
-            Event::AccountOpened {
-                account,
-                name,
-                deposit,
-                limits,
-            } => {
+            Event::AccountOpened { account, name, deposit, limits } => {
                 self.accounts.insert(
                     *account,
                     Account {
@@ -583,25 +481,14 @@ impl Engine {
                 self.add_order(Order::new(*order, request.clone()), recorded.seq);
                 let open = self.open_by_account.entry(request.account).or_default();
                 open.insert(*order);
-                let open = self
-                    .open_by_symbol
-                    .entry(request.symbol.clone())
-                    .or_default();
+                let open = self.open_by_symbol.entry(request.symbol.clone()).or_default();
                 open.insert(*order);
             }
-            Event::OrderRejected {
-                order,
-                request,
-                reason,
-            } => {
+            Event::OrderRejected { order, request, reason } => {
                 self.add_order(Order::new(*order, request.clone()), recorded.seq);
                 self.close(*order, Status::Rejected, reason);
             }
-            Event::OrderAmended {
-                order,
-                qty,
-                pricing,
-            } => {
+            Event::OrderAmended { order, qty, pricing } => {
                 let order = self.order_mut(*order);
                 // Asking for less keeps the place in the queue; a new price or more shares does not.
                 if *pricing != order.pricing || *qty > order.qty {
@@ -610,26 +497,15 @@ impl Engine {
                 order.qty = *qty;
                 order.pricing = *pricing;
             }
-            Event::OrderFilled {
-                order: id,
-                qty,
-                price,
-                fee,
-            } => {
+            Event::OrderFilled { order: id, qty, price, fee } => {
                 let order = self.order_mut(*id);
                 order.filled += qty;
                 order.filled_value += price.notional(*qty);
                 order.fees += *fee;
                 order.status = Status::PartiallyFilled;
                 let done = order.remaining() == 0;
-                let OrderRequest {
-                    account,
-                    symbol,
-                    side,
-                    ..
-                } = order.request.clone();
-                self.account_mut(account)
-                    .settle(&symbol, side, *qty, *price, *fee);
+                let OrderRequest { account, symbol, side, .. } = order.request.clone();
+                self.account_mut(account).settle(&symbol, side, *qty, *price, *fee);
                 if done {
                     self.close(*id, Status::Filled, "");
                 }
@@ -638,10 +514,7 @@ impl Engine {
             Event::OrderExpired { order, reason } => self.close(*order, Status::Expired, reason),
         }
         if let Some(order) = recorded.event.order() {
-            self.history
-                .entry(order)
-                .or_default()
-                .push(recorded.clone());
+            self.history.entry(order).or_default().push(recorded.clone());
         }
     }
 
@@ -649,10 +522,7 @@ impl Engine {
         order.priority = priority;
         let key = (order.request.account, order.request.client_order_id.clone());
         self.by_client_id.insert(key, order.id);
-        self.by_account
-            .entry(order.request.account)
-            .or_default()
-            .push(order.id);
+        self.by_account.entry(order.request.account).or_default().push(order.id);
         self.orders.insert(order.id, order);
     }
 
@@ -671,24 +541,19 @@ impl Engine {
 
     // Events are only recorded after these lookups succeeded, so a miss means a damaged journal.
     fn account_mut(&mut self, id: AccountId) -> &mut Account {
-        self.accounts
-            .get_mut(&id)
-            .expect("journal refers to an unknown account")
+        self.accounts.get_mut(&id).expect("journal refers to an unknown account")
     }
 
     fn order_mut(&mut self, id: OrderId) -> &mut Order {
-        self.orders
-            .get_mut(&id)
-            .expect("journal refers to an unknown order")
+        self.orders.get_mut(&id).expect("journal refers to an unknown order")
     }
 }
 
 fn validate_pricing(pricing: Pricing) -> Result<(), Error> {
     match pricing {
-        Pricing::Limit(price) if price.cents() <= 0 || price > Price::MAX => invalid(format!(
-            "the limit price must be between 0.01 and {}",
-            Price::MAX
-        )),
+        Pricing::Limit(price) if price.cents() <= 0 || price > Price::MAX => {
+            invalid(format!("the limit price must be between 0.01 and {}", Price::MAX))
+        }
         _ => Ok(()),
     }
 }

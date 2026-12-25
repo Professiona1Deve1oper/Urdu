@@ -36,6 +36,7 @@ impl Desk {
     /// Rebuilds the engine from the journal and starts it.
     pub fn start(journal: Journal) -> rusqlite::Result<Self> {
         let mut engine = Engine::replay(journal.events()?);
+        engine.set_time(now());
         for quote in journal.quotes()? {
             if let Err(error) = engine.update_quote(quote) {
                 eprintln!("skipped a saved quote: {error}");
@@ -91,7 +92,5 @@ fn run(mut engine: Engine, mut journal: Journal, mut inbox: mpsc::Receiver<Job>)
 }
 
 fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
 }

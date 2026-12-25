@@ -1,6 +1,6 @@
 //! Saves events, and the latest quotes, in SQLite.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use rusqlite::{Connection, Result, params};
 
@@ -13,6 +13,8 @@ pub struct Journal {
 impl Journal {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
+        // If another server has the file, say so soon instead of waiting the usual 5 seconds.
+        db.busy_timeout(Duration::from_millis(500))?;
         // One process owns the file: a second engine writing to it would corrupt the sequence.
         db.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
         db.pragma_update(None, "journal_mode", "WAL")?;

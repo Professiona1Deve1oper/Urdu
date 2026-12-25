@@ -1,0 +1,186 @@
+//! The HTTP interface and the journal, tested together.
+
+use std::path::Path;
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use urdu::{
+    api,
+    desk::Desk,
+    domain::{Limits, Money},
+    journal::Journal,
+    market,
+};
+
+fn start(path: &Path) -> Router {
+    api::router(Desk::start(Journal::open(path).unwrap()).unwrap())
+}
+
+async fn start_new(path: &Path) -> Router {
+    let desk = Desk::start(Journal::open(path).unwrap()).unwrap();
+    desk.call(|engine| {
+        market::list_companies(engine);
+        engine.open_account("Test", Money::from_cents(100_000_00), Limits::default()).unwrap();
+    })
+    .await
+    .unwrap();
+    api::router(desk)
+}
+
+async fn send(app: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn get(app: &Router, path: &str) -> Value {
+    let (status, body) = send(app, "GET", path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+fn limit_order(id: &str, qty: u64, price: &str) -> Value {
+    json!({
+        "account": 1, "client_order_id": id, "symbol": "NOVA", "side": "buy",
+        "type": "limit", "qty": qty, "limit_price": price
+    })
+}
+
+#[tokio::test]
+async fn an_order_can_be_placed_amended_and_canceled() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+
+    let (status, order) = send(&app, "POST", "/api/orders", limit_order("a", 10, "150.00")).await;
+    assert_eq!(status, StatusCode::CREATED, "{order}");
+    assert_eq!(order["status"], "new");
+    assert_eq!(order["time_in_force"], "day");
+    let (status, again) = send(&app, "POST", "/api/orders", limit_order("a", 10, "150.00")).await;
+    assert_eq!((status, &again["id"]), (StatusCode::OK, &order["id"]));
+
+    let (status, order) = send(&app, "PATCH", "/api/orders/1", json!({ "qty": 5 })).await;
+    assert_eq!((status, &order["qty"]), (StatusCode::OK, &json!(5)));
+    assert_eq!(get(&app, "/api/accounts/1").await["reserved"], "750.38");
+
+    let (status, order) = send(&app, "POST", "/api/orders/1/cancel", Value::Null).await;
+    assert_eq!((status, &order["status"]), (StatusCode::OK, &json!("canceled")));
+    assert_eq!(get(&app, "/api/orders?account=1&open=true").await, json!([]));
+    let history = get(&app, "/api/orders/1").await["history"].as_array().unwrap().len();
+    assert_eq!(history, 3);
+}
+
+#[tokio::test]
+async fn errors_have_a_fitting_status_and_a_message() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    send(&app, "POST", "/api/orders", limit_order("a", 1, "150.00")).await;
+
+    let mut number = limit_order("b", 1, "1");
+    number["limit_price"] = json!(150.1);
+    let cases = [
+        ("POST", "/api/orders", limit_order("a", 2, "150.00"), 409),
+        ("POST", "/api/orders", limit_order("b", 1, "150.001"), 422),
+        ("POST", "/api/orders", number, 422),
+        ("POST", "/api/orders", limit_order("b", 0, "150.00"), 400),
+        ("PATCH", "/api/orders/1", json!({ "qty": 9_000 }), 422),
+        ("GET", "/api/orders/99", Value::Null, 404),
+        ("GET", "/api/orders/x", Value::Null, 400),
+        ("GET", "/api/orders", Value::Null, 400),
+        ("GET", "/api/accounts/99", Value::Null, 404),
+    ];
+    for (method, path, body, expected) in cases {
+        let (status, answer) = send(&app, method, path, body).await;
+        assert_eq!(status.as_u16(), expected, "{method} {path}: {answer}");
+        assert!(answer["error"].is_string(), "{method} {path}: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn other_websites_cannot_send_orders() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    for (origin, expected) in
+        [("http://evil.example", 403), ("null", 403), ("http://localhost:8080", 200)]
+    {
+        let request = Request::post("/api/session/close")
+            .header("host", "localhost:8080")
+            .header("origin", origin)
+            .body(Body::empty())
+            .unwrap();
+        let status = app.clone().oneshot(request).await.unwrap().status();
+        assert_eq!(status.as_u16(), expected, "{origin}");
+    }
+}
+
+#[tokio::test]
+async fn everything_survives_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let paths = ["/api/accounts/1", "/api/orders?account=1", "/api/orders/2", "/api/quotes"];
+
+    let mut before = Vec::new();
+    {
+        let app = start_new(&path).await;
+        let market = json!({
+            "account": 1, "client_order_id": "m", "symbol": "HELX", "side": "buy",
+            "type": "market", "qty": 20
+        });
+        let (_, order) = send(&app, "POST", "/api/orders", market).await;
+        assert_eq!(order["status"], "filled");
+        send(&app, "POST", "/api/orders", limit_order("open", 10, "150.00")).await;
+        for path in paths {
+            before.push(get(&app, path).await);
+        }
+        let taken = Journal::open(&path);
+        assert!(taken.is_err(), "a second server must not open the same file");
+    }
+    // The engine thread closes the file shortly after the last handle is dropped.
+    let mut reopened = Journal::open(&path);
+    for _ in 0..50 {
+        if reopened.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        reopened = Journal::open(&path);
+    }
+    drop(reopened.unwrap());
+
+    let app = start(&path);
+    for (path, before) in paths.into_iter().zip(before) {
+        assert_eq!(get(&app, path).await, before, "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn orders_sent_at_the_same_time_cannot_overspend() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let tasks: Vec<_> = (0..100)
+        .map(|n| {
+            let app = app.clone();
+            // Every order is sent twice, and there is cash for only 13 of them.
+            let body = limit_order(&format!("order-{}", n / 2), 50, "150.00");
+            tokio::spawn(async move { send(&app, "POST", "/api/orders", body).await })
+        })
+        .collect();
+    for task in tasks {
+        assert!(task.await.unwrap().0.is_success());
+    }
+    let all = get(&app, "/api/orders?account=1&limit=500").await;
+    assert_eq!(all.as_array().unwrap().len(), 50);
+    let open = get(&app, "/api/orders?account=1&open=true").await;
+    assert_eq!(open.as_array().unwrap().len(), 13);
+}

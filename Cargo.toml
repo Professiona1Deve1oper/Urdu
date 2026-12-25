@@ -16,3 +16,7 @@ tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "s
 http-body-util = "0.1.5"
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
+
+[lints.clippy]
+# Cents are written as 187_40, so the dollars and cents can be read at a glance.
+inconsistent_digit_grouping = "allow"

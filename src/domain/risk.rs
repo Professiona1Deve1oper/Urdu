@@ -52,10 +52,7 @@ pub(super) fn check(
         return Err(Rejection::Halted(reason.clone()));
     }
     if qty > limits.max_order_qty {
-        return Err(Rejection::OrderQty {
-            qty,
-            limit: limits.max_order_qty,
-        });
+        return Err(Rejection::OrderQty { qty, limit: limits.max_order_qty });
     }
     // A sell limit below the bid still trades at the bid, so value it at the better price.
     let value = match side {
@@ -64,10 +61,7 @@ pub(super) fn check(
     }
     .notional(qty);
     if value > limits.max_order_value {
-        return Err(Rejection::OrderValue {
-            value,
-            limit: limits.max_order_value,
-        });
+        return Err(Rejection::OrderValue { value, limit: limits.max_order_value });
     }
     if is_outside_band(side, price, market, limits.price_band_bps) {
         return Err(Rejection::PriceBand { price, market });
@@ -79,10 +73,7 @@ pub(super) fn check(
         Side::Buy => {
             let position = held + reserved.buying + open_qty;
             if position > limits.max_position {
-                return Err(Rejection::PositionLimit {
-                    position,
-                    limit: limits.max_position,
-                });
+                return Err(Rejection::PositionLimit { position, limit: limits.max_position });
             }
             let needed = order.cash_needed(qty, price, limits.fee_bps);
             let available = account.cash - reserved.cash;
@@ -93,10 +84,7 @@ pub(super) fn check(
         Side::Sell => {
             let available = held - reserved.selling;
             if open_qty > available {
-                return Err(Rejection::Shares {
-                    qty: open_qty,
-                    available,
-                });
+                return Err(Rejection::Shares { qty: open_qty, available });
             }
         }
     }

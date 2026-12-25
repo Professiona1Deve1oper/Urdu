@@ -104,10 +104,7 @@ fn parse_cents(text: &str) -> Result<i64, String> {
     }
     let whole: i64 = whole.parse().map_err(|_| bad())?;
     let cents: i64 = format!("{fraction:0<2}").parse().map_err(|_| bad())?;
-    let total = whole
-        .checked_mul(100)
-        .and_then(|w| w.checked_add(cents))
-        .ok_or_else(bad)?;
+    let total = whole.checked_mul(100).and_then(|w| w.checked_add(cents)).ok_or_else(bad)?;
     Ok(if negative { -total } else { total })
 }
 
@@ -148,27 +145,13 @@ mod tests {
 
     #[test]
     fn reads_and_writes_exact_decimals() {
-        for (text, cents) in [
-            ("12.5", 1250),
-            ("0.07", 7),
-            ("-3.40", -340),
-            ("100", 10_000),
-        ] {
+        for (text, cents) in [("12.5", 1250), ("0.07", 7), ("-3.40", -340), ("100", 10_000)] {
             assert_eq!(text.parse::<Money>().unwrap().cents(), cents);
         }
         assert_eq!(Money::from_cents(-5).to_string(), "-0.05");
-        for bad in [
-            "",
-            "-",
-            "1.234",
-            "1,000",
-            "1e5",
-            "+1",
-            ".5",
-            "5.",
-            "NaN",
-            "99999999999999999999",
-        ] {
+        for bad in
+            ["", "-", "1.234", "1,000", "1e5", "+1", ".5", "5.", "NaN", "99999999999999999999"]
+        {
             assert!(bad.parse::<Money>().is_err(), "{bad} should not parse");
         }
     }

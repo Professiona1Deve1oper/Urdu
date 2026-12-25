@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Urdu</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f5f2, #14171a);
+    --panel: light-dark(#ffffff, #1c2024);
+    --line: light-dark(#dcdfd8, #30363c);
+    --text: light-dark(#1b2126, #e6e9eb);
+    --quiet: light-dark(#5b656d, #9aa5ad);
+    --buy: light-dark(#0b6b57, #4cc3a5);
+    --sell: light-dark(#b23a26, #f08a72);
+    --on-side: light-dark(#ffffff, #14171a);
+    --focus: light-dark(#2557c7, #8db1ff);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: 1px solid var(--line); border-radius: 5px; padding: 5px 11px; }
+  button:hover { border-color: var(--quiet); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  input, select { width: 100%; background: var(--page); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; }
+  h1 { font-size: 19px; margin: 0; }
+  h2 { font-size: 14px; margin: 0; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header select { width: auto; }
+  header .note { color: var(--quiet); margin-right: auto; }
+  main { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 16px; padding: 16px 20px; max-width: 1500px; margin: auto; }
+  .column { display: grid; gap: 16px; align-content: start; min-width: 0; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; min-width: 0; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); min-height: 48px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 7px 14px; white-space: nowrap; }
+  th { font-weight: 500; color: var(--quiet); font-size: 13px; }
+  tbody tr { border-top: 1px solid var(--line); }
+  .n { text-align: right; }
+  .quiet { color: var(--quiet); }
+  .reason { white-space: normal; min-width: 170px; color: var(--quiet); font-size: 13px; }
+  .up, .buy { color: var(--buy); }
+  .down, .sell { color: var(--sell); }
+  .empty { padding: 18px 14px; color: var(--quiet); }
+  .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); margin: 0; padding: 12px 14px; gap: 12px; }
+  .totals dt { color: var(--quiet); font-size: 13px; }
+  .totals dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .price { border: 0; padding: 2px 5px; margin: -2px -5px; font-variant-numeric: tabular-nums; }
+  .price:hover { background: var(--page); }
+  form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 14px; }
+  label { display: grid; gap: 3px; color: var(--quiet); font-size: 13px; }
+  label input, label select { color: var(--text); font-size: 14px; }
+  .wide { grid-column: 1 / -1; }
+  .sides { display: flex; gap: 8px; }
+  .sides label { flex: 1; position: relative; }
+  .sides input { position: absolute; opacity: 0; width: 0; }
+  .sides span { display: block; text-align: center; padding: 7px; border: 1px solid var(--line); border-radius: 5px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .sides input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .sides [value=buy]:checked + span { background: var(--buy); border-color: var(--buy); color: var(--on-side); }
+  .sides [value=sell]:checked + span { background: var(--sell); border-color: var(--sell); color: var(--on-side); }
+  .submit { padding: 9px; font-weight: 600; color: var(--on-side); background: var(--buy); border-color: var(--buy); }
+  .submit.selling { background: var(--sell); border-color: var(--sell); }
+  #message { min-height: 1.45em; margin: 0; }
+  #halted { margin: 0; padding: 9px 20px; background: var(--sell); color: var(--on-side); font-weight: 600; }
+  .small { padding: 2px 8px; font-size: 13px; }
+  dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 18px; width: min(560px, 92vw); }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  dialog h2 { font-size: 16px; margin-bottom: 10px; }
+  dialog form { padding: 14px 0 0; }
+  dialog ol { margin: 0; padding-left: 22px; }
+  dialog li { margin: 4px 0; }
+  .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px; } header { padding: 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Urdu</h1>
+  <span class="note">Paper trading: simulated money and made-up companies</span>
+  <select id="accounts" aria-label="Account"></select>
+  <button id="close-session" title="Ends the day, which expires all open day orders">Close session</button>
+  <button id="halt">Halt trading</button>
+</header>
+<p id="halted" role="status" hidden></p>
+<main>
+  <div class="column">
+    <section>
+      <div class="head"><h2>Market</h2><span class="quiet">Pick a price to trade</span></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Symbol</th><th class="n">Bid</th><th class="n">Ask</th><th class="n">Shares</th></tr></thead>
+        <tbody id="quotes"></tbody>
+      </table></div>
+    </section>
+    <section>
+      <div class="head"><h2>New order</h2></div>
+      <form id="ticket">
+        <div class="sides wide" role="radiogroup" aria-label="Side">
+          <label><input type="radio" name="side" value="buy" checked><span>Buy</span></label>
+          <label><input type="radio" name="side" value="sell"><span>Sell</span></label>
+        </div>
+        <label>Symbol<select name="symbol"></select></label>
+        <label>Quantity<input name="qty" type="number" min="1" step="1" value="10" required></label>
+        <label>Type<select name="type"><option value="limit">Limit</option><option value="market">Market</option></select></label>
+        <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
+        <label class="wide">Time in force<select name="time_in_force">
+          <option value="day">Day: until the session closes</option>
+          <option value="gtc">Good till canceled</option>
+          <option value="ioc">Immediate or cancel the rest</option>
+          <option value="fok">Fill completely or cancel</option>
+        </select></label>
+        <button class="submit wide">Buy</button>
+        <p id="message" class="wide" role="status"></p>
+      </form>
+    </section>
+  </div>
+  <div class="column">
+    <section><dl class="totals" id="totals"></dl></section>
+    <section>
+      <div class="head"><h2>Positions</h2></div>
+      <div class="scroll" id="positions"></div>
+    </section>
+    <section>
+      <div class="head"><h2>Orders</h2>
+        <select id="filter" aria-label="Which orders" style="width:auto"><option value="false">Latest 50</option><option value="true">Open only</option></select>
+      </div>
+      <div class="scroll" id="orders"></div>
+    </section>
+  </div>
+</main>
+<dialog id="details" aria-labelledby="details-title">
+  <h2 id="details-title"></h2>
+  <ol id="history"></ol>
+  <form id="amend">
+    <label>Quantity<input name="qty" type="number" min="1" step="1" required></label>
+    <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
+    <div class="buttons wide"><button>Save changes</button></div>
+  </form>
+  <p id="details-message" class="down" role="status"></p>
+  <div class="buttons"><button id="close-details">Close</button></div>
+</dialog>
+<script>
+const $ = (id) => document.getElementById(id);
+const ticket = $('ticket');
+const STATUS = { new: 'Working', partially_filled: 'Partly filled', filled: 'Filled', canceled: 'Canceled', expired: 'Expired', rejected: 'Rejected' };
+const isOpen = (order) => order.status === 'new' || order.status === 'partially_filled';
+let account = null;
+let clientOrderId = crypto.randomUUID();
+
+async function api(method, path, body) {
+  const response = await fetch('/api' + path, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error);
+  return answer;
+}
+
+// Text always goes in through textContent, so names can never become markup.
+function el(tag, className, ...content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...content);
+  return node;
+}
+function button(text, className, action) {
+  const node = el('button', className, text);
+  node.type = 'button';
+  node.onclick = action;
+  return node;
+}
+// Amounts arrive as exact text. This only adds separators and never does arithmetic.
+const amount = (text) => text.replace(/\B(?=(\d{3})+(?=\.))/g, ',');
+const shares = (count) => count.toLocaleString('en-US');
+const trend = (text) => (/^-/.test(text) ? 'down' : /[1-9]/.test(text) ? 'up' : '');
+const signed = (text) => (trend(text) === 'up' ? '+' : '') + amount(text);
+
+function table(target, headings, rows, empty) {
+  if (!rows.length) return $(target).replaceChildren(el('div', 'empty', empty));
+  const head = el('tr', '', ...headings.map((h) => el('th', h[0] === '#' ? 'n' : '', h.replace('#', ''))));
+  $(target).replaceChildren(el('table', '', el('thead', '', head), el('tbody', '', ...rows)));
+}
+
+function showQuotes(quotes) {
+  const select = ticket.symbol;
+  if (select.options.length !== quotes.length) {
+    select.replaceChildren(...quotes.map((q) => new Option(q.symbol, q.symbol)));
+    if (!ticket.limit_price.value) ticket.limit_price.value = quotes[0].ask;
+  }
+  const rows = $('quotes');
+  if (rows.children.length !== quotes.length) {
+    rows.replaceChildren(...quotes.map((q) => {
+      const pick = (side) => button('', 'price ' + (side === 'buy' ? 'buy' : 'sell'), () => fillTicket(q.symbol, side));
+      const row = el('tr', '', el('td', '', q.symbol), el('td', 'n', pick('sell')), el('td', 'n', pick('buy')), el('td', 'n quiet'));
+      row.title = q.name;
+      return row;
+    }));
+  }
+  quotes.forEach((q, i) => {
+    const [, bid, ask, size] = rows.children[i].children;
+    bid.firstChild.textContent = q.bid;
+    bid.firstChild.ariaLabel = `Sell ${q.symbol} at ${q.bid}`;
+    ask.firstChild.textContent = q.ask;
+    ask.firstChild.ariaLabel = `Buy ${q.symbol} at ${q.ask}`;
+    size.textContent = `${shares(q.bid_size)} / ${shares(q.ask_size)}`;
+  });
+  showQuotes.latest = quotes;
+}
+
+function fillTicket(symbol, side) {
+  const quote = showQuotes.latest.find((q) => q.symbol === symbol);
+  ticket.symbol.value = symbol;
+  ticket.side.value = side;
+  ticket.limit_price.value = side === 'buy' ? quote.ask : quote.bid;
+  updateTicket();
+  ticket.qty.focus();
+}
+
+function showAccount(a) {
+  const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
+  $('totals').replaceChildren(
+    total('Total value', amount(a.equity)),
+    total('Buying power', amount(a.buying_power)),
+    total('Held for open orders', amount(a.reserved)),
+    total('Unrealized profit', signed(a.unrealized), trend(a.unrealized)),
+    total('Realized profit', signed(a.realized), trend(a.realized)),
+    total('Fees paid', amount(a.fees)),
+  );
+  $('halted').hidden = !a.halted;
+  $('halted').textContent = a.halted ? `Trading is halted: ${a.halted}` : '';
+  $('halt').textContent = a.halted ? 'Resume trading' : 'Halt trading';
+  $('halt').dataset.halted = a.halted ? 'yes' : '';
+  table('positions', ['Symbol', '#Shares', '#Average cost', '#Market value', '#Unrealized', '#Realized'],
+    a.positions.map((p) => el('tr', '',
+      el('td', '', p.symbol), el('td', 'n', shares(p.qty)), el('td', 'n', p.avg_cost ? amount(p.avg_cost) : '–'),
+      el('td', 'n', amount(p.market_value)), el('td', 'n ' + trend(p.unrealized), signed(p.unrealized)),
+      el('td', 'n ' + trend(p.realized), signed(p.realized)))),
+    'No positions yet. Your first filled buy order will show up here.');
+}
+
+function showOrders(orders) {
+  // Rebuilding the table would drop keyboard focus, so only do it when something changed.
+  const now = JSON.stringify(orders);
+  if (showOrders.shown === now) return;
+  showOrders.shown = now;
+  table('orders', ['Order', 'Side', 'Symbol', '#Filled', '#Limit', '#Average price', 'Status', '', ''],
+    orders.map((o) => el('tr', '',
+      el('td', '', button('#' + o.id, 'small', () => showDetails(o.id))),
+      el('td', o.side, o.side === 'buy' ? 'Buy' : 'Sell'), el('td', '', o.symbol),
+      el('td', 'n', `${shares(o.filled)} of ${shares(o.qty)}`), el('td', 'n', o.limit_price ? amount(o.limit_price) : 'Market'),
+      el('td', 'n', o.avg_price ? amount(o.avg_price) : '–'), el('td', '', STATUS[o.status]),
+      el('td', 'reason', o.reason || ''),
+      el('td', 'n', isOpen(o) ? button('Cancel', 'small', () => act(() => api('POST', `/orders/${o.id}/cancel`))) : ''))),
+    'No orders to show.');
+}
+
+function describe({ event: e }) {
+  const at = (pricing) => (pricing === 'market' ? 'at the market price' : `at ${pricing.limit} or better`);
+  switch (e.type) {
+    case 'order_accepted': return `Accepted: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}`;
+    case 'order_rejected': return `Rejected: ${e.reason}`;
+    case 'order_amended': return `Changed to ${shares(e.qty)} shares ${at(e.pricing)}`;
+    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, fee ${e.fee}`;
+    case 'order_canceled': return `Canceled: ${e.reason}`;
+    case 'order_expired': return `Expired: ${e.reason}`;
+  }
+}
+
+async function showDetails(id) {
+  const order = await api('GET', '/orders/' + id);
+  $('details-title').textContent = `Order #${id}: ${order.side} ${order.symbol}`;
+  $('history').replaceChildren(...order.history.map((h) =>
+    el('li', '', describe(h), el('span', 'quiet', '  ' + new Date(h.at).toLocaleTimeString()))));
+  $('details-message').textContent = '';
+  const amend = $('amend');
+  amend.hidden = !isOpen(order);
+  amend.qty.value = order.qty;
+  amend.limit_price.value = order.limit_price || '';
+  amend.onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      await api('PATCH', '/orders/' + id, { qty: Number(amend.qty.value), limit_price: amend.limit_price.value });
+      await Promise.all([showDetails(id), refresh()]);
+    } catch (error) {
+      $('details-message').textContent = error.message;
+    }
+  };
+  if (!$('details').open) $('details').showModal();
+}
+
+function say(text, className = '') {
+  $('message').className = 'wide ' + className;
+  $('message').textContent = text;
+}
+
+async function act(action) {
+  try {
+    await action();
+  } catch (error) {
+    say(error.message, 'down');
+  }
+  await refresh();
+}
+
+function updateTicket() {
+  const market = ticket.type.value === 'market';
+  const selling = ticket.side.value === 'sell';
+  ticket.limit_price.disabled = market;
+  for (const option of ticket.time_in_force.options) option.disabled = market && ['day', 'gtc'].includes(option.value);
+  if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = 'ioc';
+  const submit = ticket.querySelector('.submit');
+  submit.textContent = selling ? 'Sell' : 'Buy';
+  submit.classList.toggle('selling', selling);
+}
+
+ticket.oninput = updateTicket;
+ticket.onsubmit = async (event) => {
+  event.preventDefault();
+  const submit = ticket.querySelector('.submit');
+  submit.disabled = true;
+  const market = ticket.type.value === 'market';
+  try {
+    const order = await api('POST', '/orders', {
+      account, client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
+      type: ticket.type.value, qty: Number(ticket.qty.value), time_in_force: ticket.time_in_force.value,
+      ...(!market && { limit_price: ticket.limit_price.value }),
+    });
+    const failed = order.status === 'rejected';
+    say(`Order #${order.id}: ${STATUS[order.status].toLowerCase()}${order.reason ? ', ' + order.reason : ''}`, failed ? 'down' : '');
+    clientOrderId = crypto.randomUUID();
+  } catch (error) {
+    // After a lost connection the id stays the same, so trying again cannot place it twice.
+    if (!(error instanceof TypeError)) clientOrderId = crypto.randomUUID();
+    say(error.message, 'down');
+  }
+  submit.disabled = false;
+  await refresh();
+};
+$('accounts').onchange = (event) => { account = Number(event.target.value); refresh(); };
+$('filter').onchange = refresh;
+$('close-details').onclick = () => $('details').close();
+$('close-session').onclick = () => {
+  if (confirm('Close the session? This expires every open day order, on all accounts.')) act(() => api('POST', '/session/close'));
+};
+$('halt').onclick = () => act(() => $('halt').dataset.halted
+  ? api('POST', `/accounts/${account}/resume`)
+  : api('POST', `/accounts/${account}/halt`, {}));
+
+async function refresh() {
+  const wanted = account;
+  try {
+    const [quotes, summary, orders] = await Promise.all([
+      api('GET', '/quotes'), api('GET', '/accounts/' + wanted),
+      api('GET', `/orders?account=${wanted}&open=${$('filter').value}`),
+    ]);
+    if (wanted !== account) return;
+    showQuotes(quotes);
+    showAccount(summary);
+    showOrders(orders);
+    document.title = 'Urdu';
+  } catch {
+    document.title = 'Urdu (not connected)';
+    $('halted').hidden = false;
+    $('halted').textContent = 'Not connected to the server. Trying again.';
+  }
+}
+
+async function start() {
+  const accounts = await api('GET', '/accounts');
+  $('accounts').replaceChildren(...accounts.map((a) => new Option(a.name, a.id)));
+  account = accounts[0].id;
+  updateTicket();
+  await refresh();
+  setInterval(refresh, 1000);
+}
+start();
+</script>
+</body>
+</html>
