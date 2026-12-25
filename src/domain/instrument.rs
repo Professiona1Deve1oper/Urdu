@@ -86,6 +86,11 @@ impl Fee {
 }
 
 impl Instrument {
+    /// What its price depends on: the stock behind an option or future, or else the product itself.
+    pub fn root(&self) -> &str {
+        self.underlying().unwrap_or(&self.symbol)
+    }
+
     /// The value of a signed quantity, negative for a sale or a short position.
     pub fn value(&self, price: Price, qty: i64) -> Money {
         let micros = i128::from(price.micros()) * i128::from(qty) * i128::from(self.multiplier);

@@ -123,6 +123,7 @@ impl Engine {
             return invalid(format!("quantity limits can be at most {MAX_ORDER_QTY}"));
         }
         validate_loss_limit(limits.max_daily_loss)?;
+        validate_share(limits.max_share_pct)?;
         let account = self.accounts.len() as AccountId + 1;
         self.record(Event::AccountOpened { account, name: name.to_owned(), deposit, limits });
         Ok(account)
@@ -145,6 +146,36 @@ impl Engine {
     pub fn resume(&mut self, account: AccountId) -> Result<(), Error> {
         if self.account(account)?.halted.is_some() {
             self.record(Event::TradingResumed { account });
+        }
+        Ok(())
+    }
+
+    /// Sets what an account may not trade, and how much it can put into one share or bond. It keeps
+    /// what it has, but orders that wait to buy or sell something banned are canceled.
+    pub fn set_rules(
+        &mut self,
+        account: AccountId,
+        banned: BTreeSet<String>,
+        max_share_pct: Option<u32>,
+    ) -> Result<(), Error> {
+        let limits = &self.account(account)?.limits;
+        validate_share(max_share_pct)?;
+        let is_known = |root: &&String| self.instruments.values().any(|i| i.root() == **root);
+        if let Some(unknown) = banned.iter().find(|root| !is_known(root)) {
+            return invalid(format!("{unknown} does not trade here"));
+        }
+        if (&limits.banned, limits.max_share_pct) == (&banned, max_share_pct) {
+            return Ok(());
+        }
+        self.record(Event::RulesSet { account, banned: banned.clone(), max_share_pct });
+        for order in self.open_orders(account) {
+            let Order { request, .. } = &self.orders[&order];
+            let root = self.instruments[&request.symbol].root();
+            // Exits only close positions, which is still allowed.
+            if banned.contains(root) && !self.orders[&order].is_exit() {
+                let reason = format!("this account may no longer trade {root}");
+                self.record(Event::OrderCanceled { order, reason, client_order_id: None });
+            }
         }
         Ok(())
     }
@@ -571,6 +602,10 @@ impl Engine {
             selling: self.open_qty(account.id, symbol, Side::Sell, Some(order.id)),
             pledged: self.pledged(account.id, symbol),
             funds,
+            equity: match account.limits.max_share_pct {
+                Some(_) => self.summary(account.id).ok().map(|summary| summary.equity),
+                None => None,
+            },
             funds_after: funds,
         }
     }
@@ -988,6 +1023,11 @@ impl Engine {
                 self.account_mut(*account).halted = Some(reason.clone());
             }
             Event::TradingResumed { account } => self.account_mut(*account).halted = None,
+            Event::RulesSet { account, banned, max_share_pct } => {
+                let limits = &mut self.account_mut(*account).limits;
+                limits.banned = banned.clone();
+                limits.max_share_pct = *max_share_pct;
+            }
             Event::LossLimitSet { account, limit } => {
                 self.account_mut(*account).limits.max_daily_loss = *limit;
             }
@@ -1218,6 +1258,15 @@ fn validate_loss_limit(limit: Option<Money>) -> Result<(), Error> {
     match limit {
         Some(limit) if limit <= Money::ZERO || limit > MAX_DEPOSIT => {
             invalid(format!("the daily loss limit must be above 0.00 and at most {MAX_DEPOSIT}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_share(pct: Option<u32>) -> Result<(), Error> {
+    match pct {
+        Some(pct) if !(1..=100).contains(&pct) => {
+            invalid("the most in one product must be 1 to 100 percent")
         }
         _ => Ok(()),
     }

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -21,6 +23,8 @@ pub enum Event {
     TradingResumed { account: AccountId },
     /// No amount means that there is no limit.
     LossLimitSet { account: AccountId, limit: Option<Money> },
+    /// What the account may not trade, and how much it can put into one share or bond.
+    RulesSet { account: AccountId, banned: BTreeSet<String>, max_share_pct: Option<u32> },
     /// The account can only close positions until the next day starts.
     LossLimitReached { account: AccountId, loss: Money, limit: Money },
 
@@ -107,6 +111,7 @@ impl Event {
             | Event::TradingHalted { account, .. }
             | Event::TradingResumed { account }
             | Event::LossLimitSet { account, .. }
+            | Event::RulesSet { account, .. }
             | Event::LossLimitReached { account, .. }
             | Event::MarginCalled { account, .. }
             | Event::PositionSettled { account, .. }

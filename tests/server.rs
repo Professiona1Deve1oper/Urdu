@@ -201,6 +201,34 @@ async fn accounts_trade_with_each_other_over_http() {
 }
 
 #[tokio::test]
+async fn account_rules_survive_a_restart_and_cover_options() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let app = start_new(&path).await;
+    let rules = json!({ "banned": ["NOVA"], "max_share_pct": 5 });
+    let (status, account) = send(&app, "POST", "/api/accounts/1/rules", rules).await;
+    assert_eq!((status, &account["limits"]["max_share_pct"]), (StatusCode::OK, &json!(5)));
+    drop(app);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let app = start(&path);
+    let market = get(&app, "/api/market").await;
+    let instruments = market["instruments"].as_array().unwrap();
+    let is_option = |i: &&Value| i["product"]["type"] == "option";
+    let option = instruments
+        .iter()
+        .filter(is_option)
+        .find(|i| i["product"]["underlying"] == "NOVA")
+        .unwrap();
+    let order = json!({
+        "account": 1, "client_order_id": "o", "symbol": option["symbol"], "side": "buy",
+        "type": "market", "qty": 1
+    });
+    let (_, order) = send(&app, "POST", "/api/orders", order).await;
+    assert!(order["reason"].as_str().unwrap().contains("may not trade NOVA"), "{order}");
+}
+
+#[tokio::test]
 async fn a_block_is_placed_over_http() {
     let folder = tempfile::tempdir().unwrap();
     let app = start_new(&folder.path().join("urdu.db")).await;

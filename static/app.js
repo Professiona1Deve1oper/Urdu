@@ -392,7 +392,7 @@ function showAccount(a) {
     total('Fees paid', amount(a.fees)),
     total('Daily loss limit', a.limits.max_daily_loss ? amount(a.limits.max_daily_loss) : 'None'),
   ));
-  $('loss-limit').dataset.amount = a.limits.max_daily_loss ?? '';
+  limits = a.limits;
   $('halted').hidden = !a.halted && !a.stopped;
   $('halted').textContent = a.halted ? `Trading is halted: ${a.halted}`
     : a.stopped ? `Trading is stopped for today: ${a.stopped}. You can still close positions.` : '';
@@ -460,6 +460,7 @@ function describe({ event: e }) {
     case 'order_expired': return `Expired: ${e.reason}`;
     case 'account_opened': return `Account opened with ${amount(e.deposit)}`;
     case 'loss_limit_set': return e.limit ? `Daily loss limit set to ${amount(e.limit)}` : 'Daily loss limit removed';
+    case 'rules_set': return `Rules changed: ${e.max_share_pct ? `at most ${e.max_share_pct}% in one share or bond` : 'no limit on one share or bond'}, ${e.banned.length ? `no trading in ${e.banned.join(', ')}` : 'everything may be traded'}`;
     case 'loss_limit_reached': return `Stopped for the day after losing ${amount(e.loss)}. The limit is ${amount(e.limit)}`;
     case 'trading_halted': return `Trading halted: ${e.reason}`;
     case 'trading_resumed': return 'Trading resumed';
@@ -704,8 +705,17 @@ const endDays = (days, question) => () => {
 };
 $('end-day').onclick = endDays(1, 'End the day?');
 $('end-week').onclick = endDays(5, 'Skip five business days?');
+let limits = {};
 $('loss-limit').onclick = () => {
-  $('set-limit').amount.value = $('loss-limit').dataset.amount;
+  $('set-limit').amount.value = limits.max_daily_loss ?? '';
+  $('set-limit').max_share_pct.value = limits.max_share_pct ?? '';
+  const banned = limits.banned ?? [];
+  const roots = new Set([...market.instruments.map((i) => i.product.underlying ?? i.symbol), ...banned]);
+  $('bans').replaceChildren(...[...roots].map((root) => {
+    const box = el('input');
+    Object.assign(box, { type: 'checkbox', value: root, checked: banned.includes(root) });
+    return el('label', '', box, root);
+  }));
   $('limit-message').textContent = '';
   $('limit').showModal();
 };
@@ -713,7 +723,10 @@ $('close-limit').onclick = () => $('limit').close();
 $('set-limit').onsubmit = async (event) => {
   event.preventDefault();
   try {
+    const pct = event.target.max_share_pct.value;
+    const banned = [...$('bans').querySelectorAll(':checked')].map((box) => box.value);
     await api('POST', `/accounts/${account}/loss-limit`, { amount: event.target.amount.value || null });
+    await api('POST', `/accounts/${account}/rules`, { banned, max_share_pct: pct ? Number(pct) : null });
     $('limit').close();
     await refresh();
   } catch (error) {

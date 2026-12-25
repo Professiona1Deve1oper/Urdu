@@ -629,6 +629,62 @@ fn a_loss_limit_can_be_changed_and_has_to_make_sense() {
     assert_eq!(desk.engine.account(1).unwrap().limits.max_daily_loss, None);
 }
 
+// ---- Account rules ----
+
+#[test]
+fn a_banned_product_can_only_be_closed() {
+    let mut desk = desk();
+    desk.market(Buy, 20);
+    let waiting = desk.limit(Buy, 5, "95.00", Gtc);
+    let target = Pricing::Exit(Exit { target: Some(price("120.00")), ..Exit::default() });
+    let request = desk.request(Sell, 5, target, Gtc);
+    let exit = desk.engine.place(request).unwrap().0;
+    let ban = |desk: &mut Desk, symbol: &str| {
+        desk.engine.set_rules(desk.account, [symbol.to_owned()].into(), None)
+    };
+    assert!(matches!(ban(&mut desk, "NOPE"), Err(Error::Invalid(_))));
+    ban(&mut desk, SYMBOL).unwrap();
+    assert_eq!(desk.order(waiting).status, Status::Canceled);
+    assert!(desk.order(exit).status.is_open());
+
+    let buy = desk.market(Buy, 1);
+    desk.assert_rejected(buy, "may not trade");
+    // It could turn into a short position if something else closes the shares first.
+    let later = desk.limit(Sell, 5, "110.00", Gtc);
+    desk.assert_rejected(later, "may not trade");
+    let close = desk.market(Sell, 15);
+    assert_eq!(desk.order(close).status, Status::Filled);
+    desk.engine.set_rules(desk.account, Default::default(), None).unwrap();
+    let buy = desk.market(Buy, 1);
+    assert_eq!(desk.order(buy).status, Status::Filled);
+}
+
+#[test]
+fn only_so_much_goes_into_one_share() {
+    // The account has 10,000.00, and a share costs 100.00.
+    let mut desk = desk();
+    for bad in [0, 101] {
+        let result = desk.engine.set_rules(desk.account, Default::default(), Some(bad));
+        assert!(matches!(result, Err(Error::Invalid(_))));
+    }
+    desk.engine.set_rules(desk.account, Default::default(), Some(20)).unwrap();
+    let too_much = desk.market(Buy, 21);
+    desk.assert_rejected(too_much, "20% of the account");
+    desk.market(Buy, 10);
+    // What waits counts, too.
+    let waiting = desk.limit(Buy, 9, "99.00", Gtc);
+    assert!(desk.order(waiting).status.is_open());
+    let too_much = desk.market(Buy, 2);
+    desk.assert_rejected(too_much, "over the limit");
+    desk.engine.cancel(waiting).unwrap();
+    // If the price rises past the limit, nothing is sold, and closing is fine.
+    desk.quote("300.00", "301.00", 100);
+    let more = desk.market(Buy, 1);
+    desk.assert_rejected(more, "over the limit");
+    let less = desk.market(Sell, 1);
+    assert_eq!(desk.order(less).status, Status::Filled);
+}
+
 // ---- Requests ----
 
 #[test]

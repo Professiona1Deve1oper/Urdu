@@ -30,6 +30,12 @@ pub enum Rejection {
     StopPassed { stop: Price, market: Price },
     #[error("this could take the position to {position}, over the limit of {limit}")]
     PositionLimit { position: i64, limit: Qty },
+    #[error("this account may not trade {0}, only close what it has")]
+    Banned(String),
+    #[error(
+        "this could put {value} into {symbol}, over the limit of {limit}, {pct}% of the account"
+    )]
+    Share { symbol: String, value: Money, limit: Money, pct: u32 },
     #[error("not enough funds: this needs {needed} and {available} is available")]
     Funds { needed: Money, available: Money },
     #[error("not enough to sell: this sells {qty} and {available} are available")]
@@ -54,6 +60,8 @@ pub(super) struct Standing<'a> {
     pub pledged: Qty,
     /// Free money before this order, and what would be left if it filled at its worst price.
     pub funds: Money,
+    /// What the account is worth, if there is a rule that needs it.
+    pub equity: Option<Money>,
     pub funds_after: Money,
 }
 
@@ -86,6 +94,9 @@ pub(super) fn check(
         && !closes_at_once(account, order, qty)
     {
         return Err(Rejection::Stopped(reason.clone()));
+    }
+    if limits.banned.contains(instrument.root()) && !closes_at_once(account, order, qty) {
+        return Err(Rejection::Banned(instrument.root().to_owned()));
     }
     if qty > limits.max_order_qty {
         return Err(Rejection::OrderQty { qty, limit: limits.max_order_qty });
@@ -141,6 +152,17 @@ pub(super) fn check(
     let grows = position.abs() > held.abs() || position.signum() == -held.signum();
     if grows && position.unsigned_abs() > limits.max_position {
         return Err(Rejection::PositionLimit { position, limit: limits.max_position });
+    }
+    // What it earns and loses with options and futures is not a share of the account.
+    let is_owned = matches!(instrument.product, Product::Stock | Product::Bond { .. });
+    if let (true, true, Some(pct), Some(equity)) =
+        (grows, is_owned, limits.max_share_pct, standing.equity)
+    {
+        let limit = equity.max(Money::ZERO).prorate(pct.into(), 100);
+        let value = instrument.value(value_price, position.abs());
+        if value > limit {
+            return Err(Rejection::Share { symbol: instrument.symbol.clone(), value, limit, pct });
+        }
     }
     // The same goes for money: an order that frees some is fine even if there is too little.
     let (available, after) = (standing.funds, standing.funds_after);

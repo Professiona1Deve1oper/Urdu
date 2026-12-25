@@ -33,6 +33,8 @@ the reason.
    half a million.
 2. Do it again. This time it is refused, although nothing has been bought yet. Cancel the first one.
 3. Press **Halt trading** and try any order. Then resume.
+4. Press **Limits**, allow at most 5 percent of the account in one share, and ban QNTM. Try to buy 1,000
+   NOVA, and then an option on QNTM. Remove both rules again.
 
 **Look for:** open orders count as if they had already filled. Otherwise two orders could each pass
 the check and together spend more than you have.
@@ -128,7 +130,7 @@ value every day, so buyers pay for time and sellers earn it.
 
 1. Buy 100 NOVA and look at **How bad could tomorrow be?** in the risk tab.
 2. Now buy one NOVA put, and look again.
-3. Press **Loss limit** at the top and choose 1000.
+3. Press **Limits** at the top and choose 1000 as the most it can lose in a day.
 4. Set stocks to -20 and press **Make it happen**. Now try to buy something, and then to close what
    you hold.
 

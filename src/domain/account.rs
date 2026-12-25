@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,12 @@ pub struct Limits {
     /// Once the account has lost this much in a day, it can only close positions until the next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_daily_loss: Option<Money>,
+    /// How much of its value the account can put into one share or bond, in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_share_pct: Option<u32>,
+    /// What the account can only sell or close. This includes options and futures on it.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub banned: BTreeSet<String>,
 }
 
 impl Default for Limits {
@@ -30,6 +36,8 @@ impl Default for Limits {
             price_band_bps: 1_000,
             short_selling: true,
             max_daily_loss: None,
+            max_share_pct: None,
+            banned: BTreeSet::new(),
         }
     }
 }

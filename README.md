@@ -138,6 +138,11 @@ trading halt, order size and value limits, position limit, free money, and a pri
 typing mistakes. The check assumes the worst: whichever open orders fill, at their worst prices, the
 account must still have enough. Orders that reduce risk are always allowed.
 
+**Account rules.** Press **Limits** to set two more rules for an account. It can be banned from trading
+some products, including options and futures on them. And it can be told to put at most so many percent
+of its value into one share or bond. Rules apply to new orders. They never force a sale, and what the
+account already has can always be closed.
+
 **Margin.** Losses on margin count against your free money at once, and gains only once they are paid
 out. When losses have used up a quarter of the margin, the account gets a margin call: open orders are
 canceled and its positions on margin are closed. If it still owes money, just enough of what it owns is
@@ -146,7 +151,7 @@ sold to pay the debt.
 A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
 an option covered by a bought one with the same expiry needs only what the pair can lose.
 
-**Daily loss limit.** Press **Loss limit** to choose the most an account can lose in a day, counted from
+**Daily loss limit.** Press **Limits** to choose the most an account can lose in a day, counted from
 the evening before. When it is reached, open orders are canceled, and until the next day the account can
 only close positions, with orders that trade at once. Take profits and stop losses keep working. Raising
 the limit afterwards does not help until tomorrow. The loss can still end up larger than the limit,
@@ -188,6 +193,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}` | Cash, profit and positions |
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
 | `POST /api/accounts/{id}/loss-limit` | Set the most it can lose in a day: `{"amount": "2000.00"}`, or `null` for no limit |
+| `POST /api/accounts/{id}/rules` | What it may not trade, and the most it can put into one share or bond: `{"banned": ["NOVA"], "max_share_pct": 20}` |
 | `GET /api/accounts/{id}/activity` | Settlements, interest, coupons, dividends, repos and margin calls, newest first |
 | `GET /api/accounts/{id}/performance` | The value at the end of each day, with the best and worst days |
 | `GET /api/accounts/{id}/trades.csv`, `.../days.csv` | All trades or days as a file for a spreadsheet |

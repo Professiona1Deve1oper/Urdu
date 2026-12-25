@@ -2,6 +2,8 @@
 //!
 //! There are no logins. The server is meant to be reached from the same computer only.
 
+use std::collections::BTreeSet;
+
 use axum::{
     Json, Router,
     extract::{
@@ -62,6 +64,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}", get(account))
         .route("/api/accounts/{id}/halt", post(halt))
         .route("/api/accounts/{id}/loss-limit", post(set_loss_limit))
+        .route("/api/accounts/{id}/rules", post(set_rules))
         .route("/api/accounts/{id}/resume", post(resume))
         .route("/api/accounts/{id}/activity", get(activity))
         .route("/api/accounts/{id}/risk", get(risk))
@@ -177,6 +180,14 @@ struct OpenAccount {
 struct Halt {
     #[serde(default)]
     reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rules {
+    #[serde(default)]
+    banned: BTreeSet<String>,
+    max_share_pct: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -316,6 +327,21 @@ async fn resume(State(desk): State<Desk>, id: Id) -> ApiResult<Json<AccountView>
     let summary = desk
         .call(move |engine| {
             engine.resume(id)?;
+            AccountView::find(engine, id)
+        })
+        .await??;
+    Ok(Json(summary))
+}
+
+async fn set_rules(
+    State(desk): State<Desk>,
+    id: Id,
+    body: Body<Rules>,
+) -> ApiResult<Json<AccountView>> {
+    let (Path(id), Json(Rules { banned, max_share_pct })) = (id?, body?);
+    let summary = desk
+        .call(move |engine| {
+            engine.set_rules(id, banned, max_share_pct)?;
             AccountView::find(engine, id)
         })
         .await??;

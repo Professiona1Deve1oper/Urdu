@@ -103,6 +103,12 @@
   dialog form { padding: 14px 0 0; }
   dialog ol { margin: 0; padding-left: 22px; }
   dialog li { margin: 4px 0; }
+  #set-limit p { margin: 0; font-size: 13px; }
+  fieldset { border: 0; padding: 0; margin: 0; }
+  legend { color: var(--quiet); font-size: 13px; padding: 0 0 4px; }
+  #bans { display: grid; grid-template-columns: repeat(auto-fill, minmax(125px, 1fr)); gap: 4px 10px; max-height: 170px; overflow: auto; }
+  #bans label { display: flex; align-items: center; gap: 6px; color: var(--text); }
+  #bans input { width: auto; }
   .buttons { display: flex; justify-content: flex-end; gap: 8px; }
   [hidden] { display: none !important; }
   @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px; } header { padding: 12px; } }
@@ -139,7 +145,7 @@
   <select id="accounts" aria-label="Account"></select>
   <button id="end-day" title="Settles profits, interest and expiries, then moves to the next business day">End day</button>
   <button id="end-week" title="Ends five business days in a row">Skip a week</button>
-  <button id="loss-limit">Loss limit</button>
+  <button id="loss-limit">Limits</button>
   <button id="halt">Halt trading</button>
 </header>
 <p id="halted" role="status" hidden></p>
@@ -319,10 +325,13 @@
   </form>
 </dialog>
 <dialog id="limit" aria-labelledby="limit-title">
-  <h2 id="limit-title">Daily loss limit</h2>
-  <p class="quiet">Once this account has lost this much in a day, its open orders are canceled and it can only close positions until the next day. Take profits and stop losses keep working.</p>
+  <h2 id="limit-title">Limits of this account</h2>
   <form id="set-limit">
     <label class="wide">Most it can lose in a day<input name="amount" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 2000.00" placeholder="No limit"></label>
+    <p class="quiet wide">After that, its open orders are canceled and it can only close positions until the next day.</p>
+    <label class="wide">Most of its value in one share or bond, in percent<input name="max_share_pct" type="number" min="1" max="100" step="1" placeholder="No limit"></label>
+    <fieldset class="wide"><legend>May not trade</legend><div id="bans"></div></fieldset>
+    <p class="quiet wide">This includes options and futures on it. What the account has can still be closed.</p>
     <p id="limit-message" class="down wide" role="status"></p>
     <div class="buttons wide"><button type="button" id="close-limit">Cancel</button><button>Save</button></div>
   </form>
