@@ -502,3 +502,29 @@ async fn prices_are_sent_when_they_change() {
     client.send(follow("once", 0, "NOVA")).await;
     client.expect("W").await;
 }
+
+#[tokio::test]
+async fn the_whole_order_book_can_be_followed() {
+    let folder = folder();
+    let server = Server::start(folder.path()).await;
+    let mut client = Client::log_in(&server, 1).await;
+    let follow = Message::new("V")
+        .with(262, "book")
+        .with(263, 1)
+        .with(264, 0)
+        .with(267, 1)
+        .with(269, 0)
+        .with(146, 1)
+        .with(55, "NOVA");
+    client.send(follow).await;
+    assert_eq!(client.expect("W").await.get(268), Some("1"));
+    client.send(buy("wait", 40, "100.00")).await;
+    let book = loop {
+        let message = client.read().await.unwrap();
+        if message.kind == "W" {
+            break message;
+        }
+    };
+    assert_eq!(book.all(270).collect::<Vec<_>>(), ["100.00", "99.00"]);
+    assert_eq!(book.all(271).collect::<Vec<_>>(), ["40", "500"]);
+}

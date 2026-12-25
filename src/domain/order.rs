@@ -6,7 +6,7 @@ pub type OrderId = u64;
 
 const SPREAD_PIECES: u128 = 20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Buy,
@@ -201,6 +201,11 @@ impl Order {
         let elapsed = now.saturating_sub(self.placed_at) as u128;
         let pieces = elapsed * SPREAD_PIECES / (u128::from(seconds) * 1_000) + 1;
         (u128::from(self.qty) * pieces.min(SPREAD_PIECES)).div_ceil(SPREAD_PIECES) as Qty
+    }
+
+    /// How much can trade right now.
+    pub(super) fn ready(&self, now: u64) -> Qty {
+        self.due(now).saturating_sub(self.filled)
     }
 
     /// What the order cost more than it would have at the price when it was placed, fees left out.

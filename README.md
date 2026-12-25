@@ -120,6 +120,11 @@ rejected (refused by a risk check, never reaches the market)
 new quote arrives, the best-priced waiting order trades first, then the oldest. Raising an order's
 quantity or changing its price sends it to the back of the queue.
 
+**Order book.** Accounts also trade with each other. A limit order that waits is on offer to all
+others, next to the simulated market, and an incoming order takes the best price first, whoever
+offers it. The trade happens at the price of the order that was waiting. An account never trades with
+itself: its own orders are passed over. Stop orders and exits stay out of the book until they trigger.
+
 **Risk checks.** Before an order or an amendment is accepted, it is checked against the account's
 trading halt, order size and value limits, position limit, free money, and a price band that catches
 typing mistakes. The check assumes the worst: whichever open orders fill, at their worst prices, the
@@ -188,6 +193,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `POST /api/market/shock` | Really move the market, with the same body as a scenario |
 | `POST /api/day/end?days=1` | End one or more days, at most 31 |
 | `GET /api/chart?account=1&symbol=NOVA` | The last 15 minutes of prices, with your trades and open orders |
+| `GET /api/book?symbol=NOVA&account=1` | Everything on offer, best prices first, and how much of it is yours |
 | `GET /api/bot`, `POST /api/bot/start`, `.../stop` | See, start or stop the trading bot |
 
 ```bash
@@ -234,7 +240,7 @@ the settings to connect with:
 | `D` New order | `8` for everything that happens to it |
 | `G` Change an order, `F` cancel it | `8`, or `9` if it is not possible |
 | `H` Ask how an order stands | `8` |
-| `V` Follow prices | `W` whenever a price changes, or `Y` if it is not possible |
+| `V` Follow the order book, or just the best prices | `W` whenever it changes, or `Y` if it is not possible |
 
 - Order types are market, limit, stop and stop limit. A market order marked as a day order counts as
   "immediate or cancel", because it never waits.

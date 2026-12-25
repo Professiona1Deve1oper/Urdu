@@ -35,7 +35,7 @@ use self::{
 };
 use crate::{
     desk::Desk,
-    domain::{AccountId, Quote},
+    domain::{AccountId, Book},
 };
 
 /// How long to wait for a login, for a slow reader, and for the last goodbye.
@@ -96,7 +96,7 @@ struct Connection {
     seat: Option<Seat>,
     price_requests: BTreeMap<String, PriceRequest>,
     /// The last price sent for each request and symbol.
-    told: BTreeMap<(String, String), Quote>,
+    told: BTreeMap<(String, String), Book>,
     last_sent: Instant,
     /// The message numbers as they are on disk.
     saved: (u64, u64),
@@ -305,17 +305,17 @@ impl Connection {
         if self.price_requests.len() >= MOST_PRICE_REQUESTS {
             return Ok(vec![request.refuse(3, "you follow too many prices already")]);
         }
-        let quotes = self.quotes(request.symbols.clone()).await?;
-        if quotes.len() < request.symbols.len() {
-            let is_known = |symbol: &&String| quotes.iter().any(|quote| quote.symbol == **symbol);
+        let books = self.books(vec![request.clone()]).await?;
+        if books.len() < request.symbols.len() {
+            let is_known = |symbol: &&String| books.iter().any(|(_, book)| book.symbol == **symbol);
             let unknown = request.symbols.iter().find(|symbol| !is_known(symbol));
             let text = format!("{} does not trade here", unknown.map_or("it", String::as_str));
             return Ok(vec![request.refuse(0, &text)]);
         }
-        for quote in quotes {
-            self.session.send(request.answer(&quote), now());
+        for (_, book) in books {
+            self.session.send(request.answer(&book), now());
             if request.what == Follow::Start {
-                self.told.insert((request.name.clone(), quote.symbol.clone()), quote);
+                self.told.insert((request.name.clone(), book.symbol.clone()), book);
             }
         }
         if request.what == Follow::Start {
@@ -324,9 +324,15 @@ impl Connection {
         Ok(vec![])
     }
 
-    async fn quotes(&self, symbols: Vec<String>) -> io::Result<Vec<Quote>> {
+    /// The books that each request asks for, by its name.
+    async fn books(&self, requests: Vec<PriceRequest>) -> io::Result<Vec<(String, Book)>> {
         let find = move |engine: &mut crate::domain::Engine| {
-            symbols.iter().filter_map(|symbol| engine.quote(symbol).cloned()).collect()
+            let mut found = Vec::new();
+            for PriceRequest { name, symbols, depth, .. } in requests {
+                let books = symbols.iter().filter_map(|symbol| engine.book(symbol, None, depth));
+                found.extend(books.map(|book| (name.clone(), book)));
+            }
+            found
         };
         self.desk.call(find).await.map_err(other)
     }
@@ -352,16 +358,11 @@ impl Connection {
             self.flush(false).await?;
         }
         if !self.price_requests.is_empty() {
-            let followed: BTreeSet<String> =
-                self.price_requests.values().flat_map(|request| request.symbols.clone()).collect();
-            let quotes = self.quotes(followed.into_iter().collect()).await?;
-            for request in self.price_requests.values() {
-                for quote in quotes.iter().filter(|quote| request.symbols.contains(&quote.symbol)) {
-                    let key = (request.name.clone(), quote.symbol.clone());
-                    if self.told.get(&key) != Some(quote) {
-                        self.session.send(request.answer(quote), now());
-                        self.told.insert(key, quote.clone());
-                    }
+            for (name, book) in self.books(self.price_requests.values().cloned().collect()).await? {
+                let key = (name, book.symbol.clone());
+                if self.told.get(&key) != Some(&book) {
+                    self.session.send(self.price_requests[&key.0].answer(&book), now());
+                    self.told.insert(key, book);
                 }
             }
         }

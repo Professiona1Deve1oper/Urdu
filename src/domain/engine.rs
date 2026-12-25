@@ -12,6 +12,7 @@ use super::{
     Account, AccountId, Date, Event, Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest,
     Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side,
     Statement, Status, TimeInForce,
+    book::{Books, Match},
     margin::{Pending, Terms},
     risk::{self, Standing},
 };
@@ -50,7 +51,7 @@ pub struct Amendment {
 
 #[derive(Debug, Default)]
 pub struct Engine {
-    now: u64,
+    pub(super) now: u64,
     seq: u64,
     pub(super) date: Date,
     /// Every trading day, with the number of the event that started it.
@@ -62,7 +63,7 @@ pub struct Engine {
     pub(super) repo_count: u64,
     pub(super) quotes: BTreeMap<String, Quote>,
     pub(super) rates: Rates,
-    orders: BTreeMap<OrderId, Order>,
+    pub(super) orders: BTreeMap<OrderId, Order>,
     history: HashMap<OrderId, Vec<Recorded>>,
     activity: HashMap<AccountId, Vec<Recorded>>,
     statements: HashMap<AccountId, Vec<Statement>>,
@@ -73,6 +74,7 @@ pub struct Engine {
     by_account: HashMap<AccountId, Vec<OrderId>>,
     open_by_account: HashMap<AccountId, BTreeSet<OrderId>>,
     open_by_symbol: HashMap<String, BTreeSet<OrderId>>,
+    pub(super) books: Books,
     unsaved: Vec<Recorded>,
 }
 
@@ -254,7 +256,15 @@ impl Engine {
         let mut reached: Vec<&Order> = open(self)
             .iter()
             .map(|id| &self.orders[id])
-            .filter(|order| order.is_marketable_at(quote.price_for(order.request.side)))
+            .filter(|order| {
+                let side = order.request.side;
+                // Most waiting orders cannot trade with each other, or they would have. But one
+                // that was just triggered can, and so can the next piece of a spread order.
+                order.is_marketable_at(quote.price_for(side))
+                    || self
+                        .best_waiting(&quote.symbol, side)
+                        .is_some_and(|price| order.is_marketable_at(price))
+            })
             .collect();
         reached.sort_by_key(|order| {
             // Orders without a limit take any price, so they go first.
@@ -541,40 +551,31 @@ impl Engine {
         }
     }
 
-    /// Trades an open order against the current quote, then deals with what is left.
+    /// Trades an open order with whatever is on offer, then deals with what is left.
     pub(super) fn trade(&mut self, id: OrderId) {
         let order = &self.orders[&id];
         if !order.status.is_open() {
             return;
         }
-        let (side, time_in_force) = (order.request.side, order.request.time_in_force);
-        let (account, symbol) = (order.request.account, order.request.symbol.clone());
-        let due = order.due(self.now).saturating_sub(order.filled);
-        let wanted = self.can_fill(order).min(due);
-        let Some(quote) = self.quotes.get_mut(&symbol) else {
-            return;
-        };
-
-        let price = quote.price_for(side);
-        let marketable = order.is_marketable_at(price);
-        let mut qty = if marketable { wanted.min(quote.size_for(side)) } else { 0 };
-        if time_in_force == TimeInForce::Fok && qty < order.remaining() {
-            qty = 0;
+        let time_in_force = order.request.time_in_force;
+        let matches = self.matches(order, self.can_fill(order).min(order.ready(self.now)));
+        let found: Qty = matches.iter().map(|found| found.qty).sum();
+        let too_few = time_in_force == TimeInForce::Fok && found < order.remaining();
+        if !too_few {
+            for Match { qty, price, with } in &matches {
+                self.fill(id, *qty, *price, *with);
+                if let Some(other) = with {
+                    self.fill(*other, *qty, *price, Some(id));
+                }
+            }
         }
-        if qty > 0 {
-            let instrument = &self.instruments[&symbol];
-            let fee = order.next_fee(instrument, instrument.value(price, qty as i64), qty);
-            let accrued = instrument.accrued(self.date).times(qty as i64);
-            quote.take(side, qty);
-            self.record(Event::OrderFilled { order: id, qty, price, fee, accrued });
-            self.protect(id, qty);
-            self.cancel_idle_exits(account, &symbol);
-        }
-        if self.orders[&id].status.is_open() && !time_in_force.can_rest() {
-            let reason = match (marketable, time_in_force) {
-                (false, _) => "the market price is not within the limit",
-                (true, TimeInForce::Fok) => "not enough on offer to fill it completely",
-                (true, _) => "nothing more on offer at this price",
+        let order = &self.orders[&id];
+        if order.status.is_open() && !time_in_force.can_rest() {
+            let market = self.quotes[&order.request.symbol].price_for(order.request.side);
+            let reason = match matches.is_empty() && !order.is_marketable_at(market) {
+                true => "the market price is not within the limit",
+                false if too_few => "not enough on offer to fill it completely",
+                false => "nothing more on offer at this price",
             };
             self.record(Event::OrderCanceled {
                 order: id,
@@ -582,6 +583,24 @@ impl Engine {
                 client_order_id: None,
             });
         }
+    }
+
+    /// Records one side of a trade. `with` is the order on the other side, if there is one.
+    fn fill(&mut self, id: OrderId, qty: Qty, price: Price, with: Option<OrderId>) {
+        let order = &self.orders[&id];
+        let OrderRequest { account, side, .. } = order.request;
+        let symbol = order.request.symbol.clone();
+        let instrument = &self.instruments[&symbol];
+        let fee = order.next_fee(instrument, instrument.value(price, qty as i64), qty);
+        let accrued = instrument.accrued(self.date).times(qty as i64);
+        if with.is_none()
+            && let Some(quote) = self.quotes.get_mut(&symbol)
+        {
+            quote.take(side, qty);
+        }
+        self.record(Event::OrderFilled { order: id, qty, price, fee, accrued, with });
+        self.protect(id, qty);
+        self.cancel_idle_exits(account, &symbol);
     }
 
     /// What is left of an order. An exit never does more than close the position.
@@ -924,7 +943,7 @@ impl Engine {
                 }
                 order.stop = Some(*stop);
             }
-            Event::OrderFilled { order: id, qty, price, fee, accrued } => {
+            Event::OrderFilled { order: id, qty, price, fee, accrued, .. } => {
                 let symbol = self.order_mut(*id).request.symbol.clone();
                 let value = self.instruments[&symbol].value(*price, *qty as i64);
                 let order = self.order_mut(*id);
@@ -990,6 +1009,7 @@ impl Engine {
             }
         }
         if let Some(order) = recorded.event.order() {
+            self.books.update(&self.orders[&order]);
             self.history.entry(order).or_default().push(recorded.clone());
             let account = self.orders[&order].request.account;
             self.order_events.entry(account).or_default().push((recorded.seq, order));

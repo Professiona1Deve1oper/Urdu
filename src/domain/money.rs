@@ -11,7 +11,7 @@ use super::Qty;
 pub struct Money(i64);
 
 /// A price in millionths, which is fine enough for currencies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Price(i64);
 
 const MONEY_DECIMALS: usize = 2;

@@ -44,8 +44,17 @@ pub enum Event {
     OrderTriggered { order: OrderId, price: Price },
     /// A trailing stop followed the market.
     StopMoved { order: OrderId, stop: Price },
-    /// `accrued` is the bond interest that the buyer pays to the seller.
-    OrderFilled { order: OrderId, qty: Qty, price: Price, fee: Money, accrued: Money },
+    /// `accrued` is the bond interest that the buyer pays to the seller. `with` is the order of
+    /// another account on the other side, and nothing if that was the simulated market.
+    OrderFilled {
+        order: OrderId,
+        qty: Qty,
+        price: Price,
+        fee: Money,
+        accrued: Money,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        with: Option<OrderId>,
+    },
     OrderCanceled {
         order: OrderId,
         reason: String,

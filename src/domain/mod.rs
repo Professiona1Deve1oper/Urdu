@@ -1,4 +1,5 @@
 mod account;
+mod book;
 mod date;
 mod engine;
 mod event;
@@ -15,6 +16,7 @@ mod statement;
 mod summary;
 
 pub use account::{Account, Limits, Position};
+pub use book::{Book, Level};
 pub use date::Date;
 pub use engine::{Amendment, Engine, Error};
 pub use event::{Event, Recorded};

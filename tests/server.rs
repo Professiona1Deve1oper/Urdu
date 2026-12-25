@@ -173,6 +173,34 @@ async fn a_chart_shows_prices_trades_and_open_orders() {
 }
 
 #[tokio::test]
+async fn accounts_trade_with_each_other_over_http() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let second = json!({ "name": "Second", "deposit": "1000000.00" });
+    let (status, second) = send(&app, "POST", "/api/accounts", second).await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    let ask: f64 = get(&app, "/api/book?symbol=NOVA").await["asks"][0]["price"]
+        .as_str()
+        .and_then(|price| price.parse().ok())
+        .unwrap();
+    // The best seller by far.
+    let price = format!("{:.2}", ask + 5.0);
+    let mut sell = limit_order("sell", 10, &price);
+    sell["side"] = "sell".into();
+    send(&app, "POST", "/api/orders", sell).await;
+    let book = get(&app, "/api/book?symbol=NOVA&account=1").await;
+    assert_eq!(book["asks"][1], json!({ "price": price, "qty": 10, "own": 10 }));
+    let mut buy = limit_order("buy", 2_000, &price);
+    buy["account"] = second["id"].clone();
+    let (_, buy) = send(&app, "POST", "/api/orders", buy).await;
+    let sold = get(&app, "/api/orders/1").await;
+    assert_eq!((&sold["status"], &sold["avg_price"]), (&json!("filled"), &json!(price)));
+    assert_eq!(sold["history"][1]["event"]["with"], buy["id"], "{sold}");
+    let (status, _) = send(&app, "GET", "/api/book?symbol=NOPE", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn other_websites_cannot_send_orders() {
     let folder = tempfile::tempdir().unwrap();
     let app = start_new(&folder.path().join("urdu.db")).await;

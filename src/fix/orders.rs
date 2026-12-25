@@ -4,8 +4,8 @@ use std::{collections::BTreeSet, str::FromStr};
 
 use super::message::Message;
 use crate::domain::{
-    AccountId, Amendment, Engine, Error, Event, Instrument, Money, Order, OrderId, OrderRequest,
-    Price, Pricing, Qty, Quote, Side, Status, TimeInForce,
+    AccountId, Amendment, Book, Engine, Error, Event, Instrument, Money, Order, OrderId,
+    OrderRequest, Price, Pricing, Qty, Side, Status, TimeInForce,
 };
 
 /// A field that makes a message impossible to understand.
@@ -412,12 +412,17 @@ fn status_code(status: Status) -> char {
 
 // ---- Prices ----
 
+/// The most prices that are sent for one side of a symbol.
+const MOST_LEVELS: usize = 50;
+
 /// A request to follow the prices of some symbols.
 #[derive(Clone, Debug)]
 pub struct PriceRequest {
     pub name: String,
     pub symbols: Vec<String>,
     pub what: Follow,
+    /// How many prices on each side.
+    pub depth: usize,
     bid: bool,
     ask: bool,
 }
@@ -448,19 +453,26 @@ impl PriceRequest {
         if !bid && !ask && what != Follow::Stop {
             return bad(269, 5, "only bids (0) and offers (1) are supported in field 269");
         }
-        Ok(PriceRequest { name: required(message, 262)?.to_owned(), symbols, what, bid, ask })
+        let depth = match optional(message, 264)? {
+            // Zero asks for everything there is.
+            Some(0) => MOST_LEVELS,
+            depth => depth.unwrap_or(1).min(MOST_LEVELS),
+        };
+        let name = required(message, 262)?.to_owned();
+        Ok(PriceRequest { name, symbols, what, depth, bid, ask })
     }
 
-    pub fn answer(&self, quote: &Quote) -> Message {
-        let entries =
-            [(self.bid, 0, quote.bid, quote.bid_size), (self.ask, 1, quote.ask, quote.ask_size)];
-        let wanted = entries.into_iter().filter(|entry| entry.0);
-        let answer = Message::new("W")
-            .with(262, &self.name)
-            .with(55, &quote.symbol)
-            .with(268, wanted.clone().count());
-        wanted.fold(answer, |answer, (_, side, price, size)| {
-            answer.with(269, side).with(270, price).with(271, size)
+    /// The best prices come first on each side.
+    pub fn answer(&self, book: &Book) -> Message {
+        let sides = [(self.bid, 0, &book.bids), (self.ask, 1, &book.asks)];
+        let wanted = sides.into_iter().filter(|side| side.0);
+        let levels: Vec<_> = wanted
+            .flat_map(|(_, side, levels)| levels.iter().map(move |level| (side, level)))
+            .collect();
+        let answer =
+            Message::new("W").with(262, &self.name).with(55, &book.symbol).with(268, levels.len());
+        levels.into_iter().fold(answer, |answer, (side, level)| {
+            answer.with(269, side).with(270, level.price).with(271, level.qty)
         })
     }
 

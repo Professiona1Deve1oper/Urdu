@@ -309,16 +309,43 @@ function fillTicket(symbol, side) {
   ticket.qty.focus();
 }
 
+let charted;
 function chartSymbol(symbol) {
-  const old = find(ticket.symbol.value);
   ticket.symbol.value = symbol;
-  if (old?.symbol !== symbol) {
+  if (charted !== symbol) {
+    charted = symbol;
     ticket.limit_price.value = ticket.side.value === 'buy' ? find(symbol).ask : find(symbol).bid;
     ticket.stop_price.value = '';
   }
   $('chart').chartState = undefined;
   updateTicket();
   refresh();
+}
+
+const LEVELS = 6;
+
+// The most expensive offers are at the top, so the two sides meet in the middle.
+function showBook({ symbol, bids, asks }) {
+  const [buyers, sellers] = [bids.slice(0, LEVELS), asks.slice(0, LEVELS)];
+  const most = Math.max(...[...buyers, ...sellers].map((level) => level.qty));
+  const line = (side) => (level, i) => {
+    const size = cell(shares(level.qty), 'size');
+    size.style.setProperty('--share', `${(level.qty / most) * 100}%`);
+    // Those who want to buy are who you can sell to.
+    const pickPrice = button(price(symbol, level.price), `price ${side}`, () => {
+      fillTicket(symbol, side);
+      ticket.limit_price.value = level.price;
+      updateTicket();
+    });
+    pickPrice.ariaLabel = `${side === 'buy' ? 'Buy' : 'Sell'} at ${level.price}`;
+    return el('tr', (side === 'buy' ? 'asks' : 'bids') + (side === 'sell' && i === 0 ? ' first-bid' : ''),
+      size, cell(pickPrice, 'n'), cell(level.own ? shares(level.own) : '', 'n'));
+  };
+  $('book-title').textContent = `${symbol} order book`;
+  const gap = asks.length && bids.length ? Number(asks[0].price) - Number(bids[0].price) : null;
+  // Only an account's own two orders can cross.
+  $('spread').textContent = gap > 0 ? `Gap ${gap.toFixed(decimals(find(symbol)))}` : '';
+  $('book').replaceChildren(...sellers.map(line('buy')).reverse(), ...buyers.map(line('sell')));
 }
 
 function showChart({ symbol, points, trades, orders }) {
@@ -428,7 +455,7 @@ function describe({ event: e }) {
     case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
     case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
     case 'stop_moved': return `Stop moved to ${e.stop}`;
-    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, fee ${e.fee}${/[1-9]/.test(e.accrued) ? `, bond interest ${e.accrued}` : ''}`;
+    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, fee ${e.fee}${/[1-9]/.test(e.accrued) ? `, bond interest ${e.accrued}` : ''}${e.with ? `, with order #${e.with} of another account` : ''}`;
     case 'order_canceled': return `Canceled: ${e.reason}`;
     case 'order_expired': return `Expired: ${e.reason}`;
     case 'account_opened': return `Account opened with ${amount(e.deposit)}`;
@@ -823,8 +850,12 @@ async function refresh() {
     if (extra) extra[1](details);
     if (panel === 'repos' && !$('repo-hint').textContent) showRepoHint();
     const symbol = ticket.symbol.value;
-    const chart = await api('GET', `/chart?account=${wanted}&symbol=${symbol}`);
-    if (wanted === account && ticket.symbol.value === symbol) showChart(chart);
+    const about = `?account=${wanted}&symbol=${symbol}`;
+    const [chart, book] = await Promise.all([api('GET', '/chart' + about), api('GET', '/book' + about)]);
+    if (wanted === account && ticket.symbol.value === symbol) {
+      showChart(chart);
+      showBook(book);
+    }
     document.title = 'Urdu';
   } catch (error) {
     document.title = 'Urdu (not connected)';

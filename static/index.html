@@ -109,6 +109,10 @@
   .tabs button { border-color: transparent; color: var(--quiet); }
   .tabs [aria-selected=true] { border-color: var(--line); background: var(--page); color: var(--text); font-weight: 600; }
   .market { min-height: 268px; }
+  .book th, .book td { padding: 3px 14px; }
+  .book tbody tr { border: 0; }
+  .book .first-bid td { border-top: 1px solid var(--line); }
+  .book .size { background: linear-gradient(to right, var(--line) var(--share), transparent var(--share)) no-repeat; }
   .market th, .market td { padding: 5px 12px; }
   .charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
   .strike { text-align: center; font-weight: 600; background: var(--page); }
@@ -174,6 +178,13 @@
         <button class="submit wide">Buy</button>
         <p id="message" class="wide" role="status"></p>
       </form>
+    </section>
+    <section>
+      <div class="head"><h2 id="book-title">Order book</h2><span class="quiet" id="spread"></span></div>
+      <table class="book" aria-labelledby="book-title">
+        <thead><tr><th>Waiting</th><th class="n">Price</th><th class="n">Yours</th></tr></thead>
+        <tbody id="book"></tbody>
+      </table>
     </section>
     <section>
       <div class="head"><h2>Trading bot</h2><button id="bot">Start bot</button></div>

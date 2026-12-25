@@ -20,9 +20,9 @@ use crate::{
     bot::{Bot, SharedBot},
     desk::{Desk, Stopped},
     domain::{
-        AccountId, Amendment, Date, Direction, Engine, Error, Event, Exit, Instrument, Limits,
-        Money, Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates, Recorded, Repo,
-        RepoId, Side, Status, TimeInForce,
+        AccountId, Amendment, Book, Date, Direction, Engine, Error, Event, Exit, Instrument,
+        Limits, Money, Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates, Recorded,
+        Repo, RepoId, Side, Status, TimeInForce,
     },
     export,
     market::{self, BondFigures, Dividend, Point, SharedHistory, Shock, SwapFigures, Theory, View},
@@ -34,6 +34,7 @@ use crate::{
 
 const DEFAULT_PAGE: usize = 50;
 const MAX_PAGE: usize = 500;
+const BOOK_DEPTH: usize = 20;
 const MAX_DAYS: u32 = 31;
 
 #[derive(Clone, FromRef)]
@@ -53,6 +54,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/market/shock", post(shock_market))
         .route("/api/day/end", post(end_day))
         .route("/api/chart", get(chart))
+        .route("/api/book", get(book))
         .route("/api/bot", get(bot_status))
         .route("/api/bot/start", post(start_bot))
         .route("/api/bot/stop", post(stop_bot))
@@ -652,6 +654,22 @@ async fn chart(
         })
         .await??;
     Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+struct BookFilter {
+    symbol: String,
+    account: Option<AccountId>,
+}
+
+/// Everything on offer. With an account, it also says what part of it is the account's own.
+async fn book(
+    State(desk): State<Desk>,
+    filter: Result<Query<BookFilter>, QueryRejection>,
+) -> ApiResult<Json<Book>> {
+    let Query(BookFilter { symbol, account }) = filter?;
+    let book = desk.call(move |engine| engine.book(&symbol, account, BOOK_DEPTH)).await?;
+    Ok(Json(book.ok_or(Error::NotFound("symbol"))?))
 }
 
 // ---- Trading bot ----

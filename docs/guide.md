@@ -183,7 +183,25 @@ counts the messages, so if one gets lost, the next one leaves a gap and the rece
 **Read:** `receive` in `src/fix/session.rs` for the counting, and `reports` in `src/fix/orders.rs`,
 which turns saved events into messages.
 
-### 12. Break it on purpose
+### 12. Trading with each other
+
+So far you traded with a simulated market, which always has something on offer. Real markets have an
+*order book*: everyone's waiting orders, best prices first.
+
+1. Pick **NOVA**. The order book is below the order ticket, with the sellers on top and the buyers
+   below. The gap between them is what it costs to buy and sell again at once.
+2. Place a **Limit** order to buy 50, at a price inside that gap. You are now the best buyer.
+3. Open a second account from the list at the top, and sell 50 NOVA there with type **Market**.
+4. Click both orders to see their history.
+
+**Look for:** the seller got your price, which was better than the simulated bid, and you paid less
+than the ask. Both sides were better off, because you waited and the other one did not have to. If
+nobody had come, or the price had run away, you would have had nothing. That is the price of waiting.
+
+**Read:** `matches` in `src/domain/book.rs`. It walks along the waiting orders and stops at the first
+price that is not good enough.
+
+### 13. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.
@@ -191,8 +209,9 @@ what fails, and undo it with `git checkout src`.
 | Change | What it does |
 |---|---|
 | In `open_qty` in `engine.rs`, replace `self.can_fill(order)` with `0` | Forgets about open orders |
-| In `trade` in `engine.rs`, delete the line with `quote.take(side, qty)` | Sells the same shares to everyone |
+| In `fill` in `engine.rs`, delete the line with `quote.take(side, qty)` | Sells the same shares to everyone |
 | In `is_past_stop` in `order.rs`, swap `>=` and `<=` | Turns stop orders around |
+| In `update` in `book.rs`, replace `order.priority` with `0` | Lets old orders jump the queue after a change |
 
 The test `the_books_always_balance` makes thousands of random trades and checks after each one that
 no money appeared or disappeared. It found a real mistake while order spreading was being built: the
