@@ -563,7 +563,9 @@ ticket.onsubmit = async (event) => {
       ...(!ticket.spread_seconds.disabled && ticket.spread_seconds.value && { spread_seconds: Number(ticket.spread_seconds.value) }),
     });
     const failed = order.status === 'rejected';
-    const status = isWaiting(order) ? `waiting for ${order.stop_price}` : STATUS[order.status].toLowerCase();
+    const status = isWaiting(order) ? `waiting for ${order.stop_price}`
+      : order.filled && order.filled < order.qty ? `filled ${shares(order.filled)} of ${shares(order.qty)}`
+      : STATUS[order.status].toLowerCase();
     say(`Order #${order.id}: ${status}${order.reason ? ', ' + order.reason : ''}`, failed ? 'down' : '');
     clientOrderId = crypto.randomUUID();
     for (const name of ['target', 'stop', 'trail']) if (!failed) ticket['exit_' + name].value = '';
@@ -650,6 +652,20 @@ function showRisk(risk) {
     total('19 of 20 days lose less than', ...loss(risk.tomorrow.one_in_20)),
     total('99 of 100 days lose less than', ...loss(risk.tomorrow.one_in_100)),
     total('Average of the worst 5 in 100 days', ...loss(risk.tomorrow.bad_day_average))));
+  table('exposures', ['Stock', '#Moves like', '#Worth', '#If it rises 1%', '#Each day', '#Per volatility point', ''], risk.exposures.map((x) => {
+    const hedge = Math.round(x.shares);
+    const text = `${hedge > 0 ? 'Sell' : 'Buy'} ${shares(Math.abs(hedge))} to hedge`;
+    return el('tr', '', cell(x.symbol), cell(`${Math.round(x.shares).toLocaleString('en-US')} shares`, 'n'), cell(estimate(x.value), 'n'),
+      cell(`${x.shares_after_rise > 0 ? '+' : ''}${x.shares_after_rise.toFixed(1)} shares`, 'n'),
+      cell(profitText(x.day), 'n ' + profitClass(x.day)), cell(profitText(x.volatility), 'n ' + profitClass(x.volatility)),
+      cell(hedge && find(x.symbol) ? button(text, 'small', () => {
+        fillTicket(x.symbol, hedge > 0 ? 'sell' : 'buy');
+        ticket.type.value = 'market';
+        ticket.time_in_force.value = 'ioc';
+        ticket.qty.value = Math.abs(hedge);
+        updateTicket();
+      }) : '', 'n'));
+  }), 'You have no shares or options.');
   for (const list of ['sensitivities', 'stresses']) {
     table(list, ['What happens', '#Your profit or loss'], risk[list].map(({ name, profit }) =>
       el('tr', '', cell(name, 'name'), cell(profitText(profit), 'n ' + profitClass(profit)))), '');

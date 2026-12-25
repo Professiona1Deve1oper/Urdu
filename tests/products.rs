@@ -596,6 +596,23 @@ fn a_bad_day_is_about_as_bad_as_theory_says() {
     assert!(portfolio(&desk).report().tomorrow.one_in_100 < one.one_in_100 * 0.75);
 }
 
+#[test]
+fn selling_the_exposure_hedges_an_option() {
+    let mut desk = full_market("1000000");
+    desk.trade("NOVA-15JAN27-185C", Buy, 1);
+    let rise = market::Shock { stocks: 1.0, ..market::Shock::default() };
+    let before = portfolio(&desk).profit(&rise);
+    let exposure = portfolio(&desk).report().exposures.remove(0);
+    assert!((50.0..80.0).contains(&exposure.shares), "{exposure:?}");
+    assert!(exposure.day < 0.0 && exposure.volatility > 0.0);
+
+    desk.trade("NOVA", Sell, exposure.shares.round() as Qty);
+    let after = portfolio(&desk);
+    assert!(after.report().exposures[0].shares.abs() <= 0.51);
+    // Options gain a little from any big move, but almost nothing from a small one.
+    assert!(before > 80.0 && (0.0..before / 8.0).contains(&after.profit(&rise)));
+}
+
 fn view_price(desk: &Desk, symbol: &str) -> f64 {
     desk.engine.quote(symbol).unwrap().mid().as_f64()
 }

@@ -91,6 +91,9 @@ every day. If losses eat too much of the margin, the system sells for you. That 
    expiry for every price of the stock.
 2. Go through the others. Compare the **Straddle** with the **Iron condor**: they are opposite bets.
 3. Trade an iron condor, then choose **What I hold now** and press **End day** a few times.
+4. Buy 5 NOVA calls, open **Risk**, and press the button under **Exposure to each stock** to hedge
+   them. Now "Stocks up 1%" barely changes your profit. That is how option traders remove the risk of
+   the stock itself.
 
 **Look for:** the grey line (profit today) moves towards the blue one as time passes. Options lose
 value every day, so buyers pay for time and sellers earn it.

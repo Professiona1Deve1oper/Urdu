@@ -65,7 +65,8 @@ expired ones. Prices also move overnight, so a day can start with a jump. The pe
 how the account has done day by day.
 
 **Risk.** The risk tab estimates what you would gain or lose if one thing moved, or on a day like a
-stock market crash. You can estimate a scenario of your own, or really make it happen. It also plays
+stock market crash. For each stock it adds up your shares and options into one number of shares, and
+fills in the order that would hedge them. You can estimate a scenario of your own, or really make it happen. It also plays
 through 1,000 possible nights to show how much you could lose by tomorrow (value at risk).
 
 ## The rules

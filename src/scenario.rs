@@ -1,10 +1,13 @@
 //! Risk figures: how much an account would gain or lose if the market moved.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::{
     domain::{AccountId, Engine, Error, Instrument, Money, Product},
     market::{Shock, View, dividends_between},
+    pricing::Greeks,
 };
 
 /// How many possible nights to look at.
@@ -65,9 +68,26 @@ pub struct Tomorrow {
     pub bad_day_average: f64,
 }
 
+/// What an account's shares and options in one stock add up to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Exposure {
+    pub symbol: String,
+    /// It gains and loses like this many shares do (delta).
+    pub shares: f64,
+    /// What those shares are worth.
+    pub value: f64,
+    /// How many shares that changes by if the stock rises 1% (gamma).
+    pub shares_after_rise: f64,
+    /// Profit or loss as one day passes (theta).
+    pub day: f64,
+    /// Profit or loss for one point more volatility (vega).
+    pub volatility: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RiskReport {
     pub tomorrow: Tomorrow,
+    pub exposures: Vec<Exposure>,
     pub sensitivities: Vec<Outcome>,
     pub stresses: Vec<Outcome>,
 }
@@ -105,6 +125,7 @@ impl Portfolio {
         };
         RiskReport {
             tomorrow: self.tomorrow(),
+            exposures: self.exposures(),
             sensitivities: run(&SENSITIVITIES),
             stresses: run(&STRESSES),
         }
@@ -112,6 +133,38 @@ impl Portfolio {
 
     pub fn profit(&self, shock: &Shock) -> f64 {
         cents(self.value(&self.view.shocked(shock)) - self.value(&self.view))
+    }
+
+    fn exposures(&self) -> Vec<Exposure> {
+        let mut list: BTreeMap<&str, Exposure> = BTreeMap::new();
+        for (instrument, qty) in &self.positions {
+            let symbol = match &instrument.product {
+                Product::Stock => &instrument.symbol,
+                Product::Option { underlying, .. } => underlying,
+                _ => continue,
+            };
+            // A share is like an option that always moves with the stock.
+            let share = Greeks { delta: 1.0, ..Greeks::default() };
+            let greeks = self.view.theory(instrument).greeks.unwrap_or(share);
+            let units = *qty as f64 * instrument.multiplier as f64;
+            let spot = self.view.spot(symbol);
+            let total = list.entry(symbol).or_default();
+            total.shares += greeks.delta * units;
+            total.value += greeks.delta * units * spot;
+            total.shares_after_rise += greeks.gamma * units * spot / 100.0;
+            total.day += greeks.theta * units;
+            total.volatility += greeks.vega * units;
+        }
+        list.into_iter()
+            .map(|(symbol, total)| Exposure {
+                symbol: symbol.to_owned(),
+                shares: cents(total.shares),
+                value: cents(total.value),
+                shares_after_rise: cents(total.shares_after_rise),
+                day: cents(total.day),
+                volatility: cents(total.volatility),
+            })
+            .collect()
     }
 
     /// Plays through many possible nights and looks at the bad ones (value at risk).
