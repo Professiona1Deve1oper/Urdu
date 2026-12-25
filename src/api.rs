@@ -20,9 +20,9 @@ use crate::{
     bot::{Bot, SharedBot},
     desk::{Desk, Stopped},
     domain::{
-        AccountId, Amendment, Date, Direction, Engine, Error, Event, Instrument, Limits, Money,
-        Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId,
-        Side, Status, TimeInForce,
+        AccountId, Amendment, Date, Direction, Engine, Error, Event, Exit, Instrument, Limits,
+        Money, Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates, Recorded, Repo,
+        RepoId, Side, Status, TimeInForce,
     },
     market::{self, BondFigures, Point, SharedHistory, Shock, Theory, View},
     pricing::Greeks,
@@ -304,6 +304,8 @@ enum OrderType {
     Limit,
     Stop,
     StopLimit,
+    /// Closes a position at a profit or a loss.
+    Exit,
 }
 
 impl From<Pricing> for OrderType {
@@ -313,6 +315,7 @@ impl From<Pricing> for OrderType {
             Pricing::Limit(_) => OrderType::Limit,
             Pricing::Stop { limit: None, .. } => OrderType::Stop,
             Pricing::Stop { limit: Some(_), .. } => OrderType::StopLimit,
+            Pricing::Exit(_) => OrderType::Exit,
         }
     }
 }
@@ -328,8 +331,13 @@ struct PlaceOrder {
     qty: Qty,
     limit_price: Option<Price>,
     stop_price: Option<Price>,
-    /// Immediate-or-cancel for market orders and day for all others, unless given.
+    /// For exits: how far the stop stays behind the best price.
+    trail: Option<Price>,
+    /// Immediate-or-cancel for market orders, until canceled for exits and day for all others,
+    /// unless given.
     time_in_force: Option<TimeInForce>,
+    /// Places an exit for whatever this order fills.
+    exit: Option<Exit>,
 }
 
 impl TryFrom<PlaceOrder> for OrderRequest {
@@ -337,11 +345,18 @@ impl TryFrom<PlaceOrder> for OrderRequest {
 
     fn try_from(body: PlaceOrder) -> ApiResult<Self> {
         let bad = |message| Err(ApiError::new(StatusCode::BAD_REQUEST, message));
+        let is_exit = matches!(body.r#type, OrderType::Exit);
+        if body.trail.is_some() && !is_exit {
+            return bad("only an exit can have a trail");
+        }
         let pricing = match (body.r#type, body.limit_price, body.stop_price) {
             (OrderType::Market, None, None) => Pricing::Market,
             (OrderType::Limit, Some(limit), None) => Pricing::Limit(limit),
             (OrderType::Stop, None, Some(stop)) => Pricing::Stop { stop, limit: None },
             (OrderType::StopLimit, limit @ Some(_), Some(stop)) => Pricing::Stop { stop, limit },
+            (OrderType::Exit, target, stop) => {
+                Pricing::Exit(Exit { target, stop, trail: body.trail })
+            }
             (OrderType::Market, ..) => return bad("a market order has no prices"),
             (OrderType::Limit, ..) => return bad("a limit order needs only a limit_price"),
             (OrderType::Stop, ..) => return bad("a stop order needs only a stop_price"),
@@ -351,6 +366,7 @@ impl TryFrom<PlaceOrder> for OrderRequest {
         };
         let usual = match pricing {
             Pricing::Market => TimeInForce::Ioc,
+            Pricing::Exit(_) => TimeInForce::Gtc,
             _ => TimeInForce::Day,
         };
         Ok(OrderRequest {
@@ -361,6 +377,8 @@ impl TryFrom<PlaceOrder> for OrderRequest {
             pricing,
             qty: body.qty,
             time_in_force: body.time_in_force.unwrap_or(usual),
+            exit: body.exit,
+            parent: None,
         })
     }
 }
@@ -393,6 +411,10 @@ struct OrderView {
     qty: Qty,
     limit_price: Option<Price>,
     stop_price: Option<Price>,
+    trail: Option<Price>,
+    /// The exit that this order will get, and for an automatic exit the order it protects.
+    exit: Option<Exit>,
+    parent: Option<OrderId>,
     /// For stop orders: whether the stop price has been reached.
     triggered: bool,
     status: Status,
@@ -420,6 +442,12 @@ impl OrderView {
             qty: order.qty,
             limit_price: order.pricing.limit(),
             stop_price: order.stop,
+            trail: match request.pricing {
+                Pricing::Exit(exit) => exit.trail,
+                _ => None,
+            },
+            exit: request.exit,
+            parent: request.parent,
             triggered: order.is_triggered(),
             status: order.status,
             filled: order.filled,

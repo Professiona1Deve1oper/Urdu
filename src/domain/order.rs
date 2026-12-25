@@ -19,6 +19,13 @@ impl Side {
             Side::Sell => -1,
         }
     }
+
+    pub fn opposite(self) -> Side {
+        match self {
+            Side::Buy => Side::Sell,
+            Side::Sell => Side::Buy,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +38,20 @@ pub enum Pricing {
     /// Wait until the market reaches `stop`. Then trade at the limit, or at the market price if
     /// there is none.
     Stop { stop: Price, limit: Option<Price> },
+    /// Close a position at a profit or at a loss, whichever comes first.
+    Exit(Exit),
+}
+
+/// When to get out of a position. An exit can only make a position smaller, never open a new one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Exit {
+    /// Take the profit at this price or better.
+    pub target: Option<Price>,
+    /// Once the market reaches this price, get out at the market price.
+    pub stop: Option<Price>,
+    /// Keeps the stop this far from the best price so far. It moves with profits, never back.
+    pub trail: Option<Price>,
 }
 
 impl Pricing {
@@ -39,12 +60,14 @@ impl Pricing {
             Pricing::Market => None,
             Pricing::Limit(limit) => Some(limit),
             Pricing::Stop { limit, .. } => limit,
+            Pricing::Exit(exit) => exit.target,
         }
     }
 
     pub fn stop(self) -> Option<Price> {
         match self {
             Pricing::Stop { stop, .. } => Some(stop),
+            Pricing::Exit(exit) => exit.stop,
             _ => None,
         }
     }
@@ -53,7 +76,7 @@ impl Pricing {
     pub(super) fn triggered(self) -> Pricing {
         match self {
             Pricing::Stop { limit: Some(limit), .. } => Pricing::Limit(limit),
-            Pricing::Stop { limit: None, .. } => Pricing::Market,
+            Pricing::Stop { limit: None, .. } | Pricing::Exit(_) => Pricing::Market,
             other => other,
         }
     }
@@ -109,6 +132,12 @@ pub struct OrderRequest {
     pub pricing: Pricing,
     pub qty: Qty,
     pub time_in_force: TimeInForce,
+    /// Protects whatever this order buys or sells short, from the moment it fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<Exit>,
+    /// For an exit that was placed automatically: the order it protects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<OrderId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +181,10 @@ impl Order {
         self.qty - self.filled
     }
 
+    pub fn is_exit(&self) -> bool {
+        matches!(self.request.pricing, Pricing::Exit(_))
+    }
+
     /// True for a stop order whose stop price has been reached.
     pub fn is_triggered(&self) -> bool {
         self.stop.is_some() && self.pricing.stop().is_none()
@@ -166,8 +199,13 @@ impl Order {
         match (self.pricing, self.request.side) {
             (Pricing::Market, _) => true,
             (Pricing::Stop { .. }, _) => false,
-            (Pricing::Limit(limit), Side::Buy) => limit >= price,
-            (Pricing::Limit(limit), Side::Sell) => limit <= price,
+            (Pricing::Exit(Exit { target: None, .. }), _) => false,
+            (Pricing::Limit(limit) | Pricing::Exit(Exit { target: Some(limit), .. }), side) => {
+                match side {
+                    Side::Buy => limit >= price,
+                    Side::Sell => limit <= price,
+                }
+            }
         }
     }
 
@@ -190,6 +228,7 @@ impl Order {
             Pricing::Market => quote.price_for(side),
             Pricing::Limit(limit) => limit,
             Pricing::Stop { stop, limit } => limit.unwrap_or(stop),
+            Pricing::Exit(exit) => exit.stop.or(exit.target).unwrap_or(quote.price_for(side)),
         };
         let qty = qty - self.filled;
         let fee = self.next_fee(instrument, instrument.value(price, qty as i64), qty);

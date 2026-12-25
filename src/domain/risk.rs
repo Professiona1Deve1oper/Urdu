@@ -30,6 +30,8 @@ pub enum Rejection {
     Funds { needed: Money, available: Money },
     #[error("not enough to sell: this sells {qty} and {available} are available")]
     Holding { qty: Qty, available: i64 },
+    #[error("an exit closes a position: this closes {qty} and {available} can be closed")]
+    Exit { qty: Qty, available: i64 },
     #[error("borrowing is limited to 3 times what the account is worth, {limit}")]
     Leverage { limit: Money },
 }
@@ -65,6 +67,10 @@ pub(super) fn check(
         Pricing::Market => (market, "market", market),
         Pricing::Limit(limit) => (limit, "market", market),
         Pricing::Stop { stop, limit } => (limit.unwrap_or(stop), "stop", stop),
+        Pricing::Exit(exit) => {
+            let price = exit.stop.or(exit.target).unwrap_or(market);
+            (price, "exit", price)
+        }
     };
 
     if let Some(reason) = &account.halted {
@@ -96,6 +102,18 @@ pub(super) fn check(
 
     let open_qty = qty - order.filled;
     let held = account.position_qty(&instrument.symbol);
+    // An exit gets smaller on its own if the position does, so all it needs is a position.
+    if order.is_exit() {
+        let reserved = match side {
+            Side::Buy => standing.buying,
+            Side::Sell => standing.selling + standing.pledged,
+        };
+        let available = -held * side.sign() - reserved as i64;
+        if open_qty as i64 > available {
+            return Err(Rejection::Exit { qty: open_qty, available: available.max(0) });
+        }
+        return Ok(());
+    }
     // Bonds would have to be borrowed before selling them short, which is not supported.
     let is_bond = matches!(instrument.product, Product::Bond { .. });
     if side == Side::Sell && (is_bond || !limits.short_selling) {

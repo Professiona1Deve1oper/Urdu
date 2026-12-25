@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use thiserror::Error;
 
 use super::{
-    Account, AccountId, Date, Event, Instrument, Limits, Money, Order, OrderId, OrderRequest,
+    Account, AccountId, Date, Event, Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest,
     Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side,
     Status, TimeInForce,
     margin::{Pending, Terms},
@@ -178,6 +178,7 @@ impl Engine {
         };
         for order in open(self) {
             let price = quote.price_for(self.orders[&order].request.side);
+            self.trail(order, price);
             if self.orders[&order].is_triggered_by(price) {
                 self.record(Event::OrderTriggered { order, price });
             }
@@ -189,10 +190,10 @@ impl Engine {
             .filter(|order| order.is_marketable_at(quote.price_for(order.request.side)))
             .collect();
         reached.sort_by_key(|order| {
-            // Only triggered sell stops can wait without a limit. They take any price, so they
-            // go first.
-            let limit = order.pricing.limit().map_or(0, Price::micros);
-            (-limit * order.request.side.sign(), order.priority)
+            // Orders without a limit take any price, so they go first.
+            let limit = order.pricing.limit();
+            let rank = limit.map_or(i64::MIN, |limit| -limit.micros() * order.request.side.sign());
+            (rank, order.priority)
         });
         let reached: Vec<OrderId> = reached.into_iter().map(|order| order.id).collect();
 
@@ -217,14 +218,28 @@ impl Engine {
         if request.pricing == Pricing::Market && request.time_in_force.can_rest() {
             return invalid("a market order trades immediately, so use ioc or fok");
         }
-        if request.pricing.stop().is_some() && !request.time_in_force.can_rest() {
-            return invalid("a stop order has to wait, so use day or gtc");
+        let waits = matches!(request.pricing, Pricing::Stop { .. } | Pricing::Exit(_));
+        if waits && !request.time_in_force.can_rest() {
+            return invalid("this order has to wait for its price, so use day or gtc");
+        }
+        if request.parent.is_some() {
+            return invalid("only the system links an exit to its order");
         }
         self.account(request.account)?;
         if !self.quotes.contains_key(&request.symbol) {
             return Err(Error::NotFound("symbol"));
         }
-        validate_pricing(&self.instruments[&request.symbol], request.side, request.pricing)?;
+        let instrument = &self.instruments[&request.symbol];
+        validate_pricing(instrument, request.side, request.pricing)?;
+        if let Some(exit) = request.exit {
+            if matches!(request.pricing, Pricing::Exit(_)) {
+                return invalid("an exit cannot have an exit of its own");
+            }
+            let market = self.quotes[&request.symbol].price_for(request.side);
+            let entry = request.pricing.limit().or(request.pricing.stop()).unwrap_or(market);
+            validate_pricing(instrument, request.side.opposite(), Pricing::Exit(exit))?;
+            validate_entry(request.side, entry, exit)?;
+        }
 
         let key = (request.account, request.client_order_id.clone());
         if let Some(&existing) = self.by_client_id.get(&key) {
@@ -245,6 +260,9 @@ impl Engine {
             }
             Ok(()) => {
                 self.record(Event::OrderAccepted { order: id, request });
+                let order = &self.orders[&id];
+                let price = self.quotes[&order.request.symbol].price_for(order.request.side);
+                self.trail(id, price);
                 self.trade(id);
             }
         }
@@ -266,6 +284,11 @@ impl Engine {
             Pricing::Stop { stop, limit } => {
                 Pricing::Stop { stop: change.stop.unwrap_or(stop), limit: change.limit.or(limit) }
             }
+            Pricing::Exit(exit) => Pricing::Exit(Exit {
+                target: change.limit.or(exit.target),
+                stop: change.stop.or(exit.stop),
+                trail: exit.trail,
+            }),
             _ if change.stop.is_some() && order.is_triggered() => {
                 return conflict("the stop price was already reached");
             }
@@ -317,15 +340,19 @@ impl Engine {
     /// Trades an open order against the current quote, then deals with what is left.
     pub(super) fn trade(&mut self, id: OrderId) {
         let order = &self.orders[&id];
+        if !order.status.is_open() {
+            return;
+        }
         let (side, time_in_force) = (order.request.side, order.request.time_in_force);
-        let symbol = order.request.symbol.clone();
+        let (account, symbol) = (order.request.account, order.request.symbol.clone());
+        let wanted = self.can_fill(order);
         let Some(quote) = self.quotes.get_mut(&symbol) else {
             return;
         };
 
         let price = quote.price_for(side);
         let marketable = order.is_marketable_at(price);
-        let mut qty = if marketable { order.remaining().min(quote.size_for(side)) } else { 0 };
+        let mut qty = if marketable { wanted.min(quote.size_for(side)) } else { 0 };
         if time_in_force == TimeInForce::Fok && qty < order.remaining() {
             qty = 0;
         }
@@ -335,6 +362,8 @@ impl Engine {
             let accrued = instrument.accrued(self.date).times(qty as i64);
             quote.take(side, qty);
             self.record(Event::OrderFilled { order: id, qty, price, fee, accrued });
+            self.protect(id, qty);
+            self.cancel_idle_exits(account, &symbol);
         }
         if self.orders[&id].status.is_open() && !time_in_force.can_rest() {
             let reason = match (marketable, time_in_force) {
@@ -343,6 +372,89 @@ impl Engine {
                 (true, _) => "nothing more on offer at this price",
             };
             self.record(Event::OrderCanceled { order: id, reason: reason.into() });
+        }
+    }
+
+    /// What is left of an order. An exit never does more than close the position.
+    fn can_fill(&self, order: &Order) -> Qty {
+        let OrderRequest { account, symbol, side, .. } = &order.request;
+        match order.is_exit() {
+            true => order.remaining().min(self.closable(*account, symbol, *side)),
+            false => order.remaining(),
+        }
+    }
+
+    /// How much an order on this side could close. Bonds that back a repo cannot be sold.
+    fn closable(&self, account: AccountId, symbol: &str, side: Side) -> Qty {
+        let open = -self.accounts[&account].position_qty(symbol) * side.sign();
+        let pledged = if side == Side::Sell { self.pledged(account, symbol) } else { 0 };
+        (open - pledged as i64).max(0) as Qty
+    }
+
+    /// Moves a trailing stop along when the market has improved.
+    fn trail(&mut self, id: OrderId, price: Price) {
+        let order = &self.orders[&id];
+        let Pricing::Exit(Exit { stop, trail: Some(trail), .. }) = order.pricing else {
+            return;
+        };
+        let away = -trail.micros() * order.request.side.opposite().sign();
+        let moved = Price::from_micros(price.micros() + away);
+        let is_better = stop.is_none_or(|stop| match order.request.side {
+            Side::Sell => moved > stop,
+            Side::Buy => moved < stop,
+        });
+        if is_better && moved.micros() > 0 {
+            self.record(Event::StopMoved { order: id, stop: moved });
+        }
+    }
+
+    /// Places the exit that was asked for along with an order, or makes it larger if the order
+    /// has filled some more.
+    fn protect(&mut self, id: OrderId, filled: Qty) {
+        let order = &self.orders[&id];
+        let OrderRequest { account, side, exit: Some(exit), .. } = order.request else {
+            return;
+        };
+        let side = side.opposite();
+        if self.closable(account, &order.request.symbol, side) == 0 {
+            return;
+        }
+        let open = self.open_by_account.get(&account).into_iter().flatten();
+        let placed = open.map(|id| &self.orders[id]).find(|o| o.request.parent == Some(id));
+        if let Some(Order { id, qty, pricing, .. }) = placed {
+            let (order, qty, pricing) = (*id, qty + filled, *pricing);
+            self.record(Event::OrderAmended { order, qty, pricing });
+            return;
+        }
+        let request = OrderRequest {
+            // Clients cannot use spaces, so this never clashes with one of their orders.
+            client_order_id: format!("exit for order {id} at {}", order.filled),
+            symbol: order.request.symbol.clone(),
+            account,
+            side,
+            pricing: Pricing::Exit(exit),
+            qty: filled,
+            time_in_force: TimeInForce::Gtc,
+            exit: None,
+            parent: Some(id),
+        };
+        // It needs no risk check, because it can only close what was just opened. It trades from
+        // the next quote on.
+        let (order, price) = (self.next_order_id(), self.quotes[&request.symbol].price_for(side));
+        self.record(Event::OrderAccepted { order, request });
+        self.trail(order, price);
+    }
+
+    /// Cancels exits whose position is gone.
+    fn cancel_idle_exits(&mut self, account: AccountId, symbol: &str) {
+        let held = self.accounts[&account].position_qty(symbol);
+        for id in self.open_orders(account) {
+            let order = &self.orders[&id];
+            let closes = held.signum() == -order.request.side.sign();
+            if order.is_exit() && order.request.symbol == symbol && !closes {
+                let reason = "there is no position left to close".into();
+                self.record(Event::OrderCanceled { order: id, reason });
+            }
         }
     }
 
@@ -381,7 +493,9 @@ impl Engine {
             let order = &self.orders[id];
             let symbol = order.request.symbol.as_str();
             if let Some(terms) = self.terms(symbol).filter(|_| Some(*id) != except) {
-                let part = order.pending(terms.instrument, terms.quote, order.qty, order.pricing);
+                let mut part =
+                    order.pending(terms.instrument, terms.quote, order.qty, order.pricing);
+                part.qty = self.can_fill(order);
                 pending.entry(symbol).or_default().push(part);
             }
         }
@@ -412,7 +526,7 @@ impl Engine {
         open.filter(|&&id| Some(id) != except)
             .map(|id| &self.orders[id])
             .filter(|order| order.request.symbol == symbol && order.request.side == side)
-            .map(Order::remaining)
+            .map(|order| self.can_fill(order))
             .sum()
     }
 
@@ -555,6 +669,13 @@ impl Engine {
                 order.pricing = order.pricing.triggered();
                 order.priority = recorded.seq;
             }
+            Event::StopMoved { order, stop } => {
+                let order = self.order_mut(*order);
+                if let Pricing::Exit(exit) = &mut order.pricing {
+                    exit.stop = Some(*stop);
+                }
+                order.stop = Some(*stop);
+            }
             Event::OrderFilled { order: id, qty, price, fee, accrued } => {
                 let symbol = self.order_mut(*id).request.symbol.clone();
                 let value = self.instruments[&symbol].value(*price, *qty as i64);
@@ -659,7 +780,11 @@ impl Engine {
 const UNKNOWN: &str = "the journal refers to something it never created";
 
 fn validate_pricing(instrument: &Instrument, side: Side, pricing: Pricing) -> Result<(), Error> {
-    for price in [pricing.limit(), pricing.stop()].into_iter().flatten() {
+    let trail = match pricing {
+        Pricing::Exit(exit) => exit.trail,
+        _ => None,
+    };
+    for price in [pricing.limit(), pricing.stop(), trail].into_iter().flatten() {
         if price.micros() <= 0 || price > Price::MAX {
             return invalid(format!("prices must be above zero and at most {}", Price::MAX));
         }
@@ -668,6 +793,14 @@ fn validate_pricing(instrument: &Instrument, side: Side, pricing: Pricing) -> Re
         }
     }
     match (side, pricing) {
+        (_, Pricing::Exit(Exit { target: None, stop: None, trail: None })) => {
+            invalid("an exit needs a target, a stop or a trailing distance")
+        }
+        (_, Pricing::Exit(Exit { target: Some(target), stop: Some(stop), .. }))
+            if (target.micros() - stop.micros()) * side.sign() >= 0 =>
+        {
+            invalid("the target has to be on the profitable side of the stop")
+        }
         (Side::Buy, Pricing::Stop { limit: None, .. }) => {
             invalid("a stop order to buy needs a limit price, so its cost is known")
         }
@@ -679,6 +812,18 @@ fn validate_pricing(instrument: &Instrument, side: Side, pricing: Pricing) -> Re
         }
         _ => Ok(()),
     }
+}
+
+/// Checks an exit against the price that the position will be opened at.
+fn validate_entry(side: Side, entry: Price, exit: Exit) -> Result<(), Error> {
+    let gain = |price: Price| (price.micros() - entry.micros()) * side.sign();
+    if exit.target.is_some_and(|target| gain(target) <= 0) {
+        return invalid(format!("the target has to be better than the entry price of {entry}"));
+    }
+    if exit.stop.is_some_and(|stop| gain(stop) >= 0) {
+        return invalid(format!("the stop has to be worse than the entry price of {entry}"));
+    }
+    Ok(())
 }
 
 /// The product of an instrument decides whether it can back a repo.

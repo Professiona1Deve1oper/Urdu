@@ -57,7 +57,7 @@ stock market crash. You can estimate a scenario of your own, or really make it h
 
 ## The rules
 
-**Orders.** There are four types:
+**Orders.** There are five types:
 
 | | |
 |---|---|
@@ -65,9 +65,14 @@ stock market crash. You can estimate a scenario of your own, or really make it h
 | `limit` | Trades at the limit price or better |
 | `stop` | Waits for the bid to fall to the stop price, then sells at the market price |
 | `stop_limit` | Waits for the stop price, then becomes a limit order |
+| `exit` | Closes a position at a profit or a loss, whichever comes first |
 
 A stop order limits a loss but does not guarantee the price: if the market jumps past the stop, it
 sells at the lower price. A stop order to buy needs a limit, so its cost is known in advance.
+
+An exit has a target, a stop, or both. Its stop can also trail: it follows the best price at a fixed
+distance and never moves back. An exit only makes a position smaller, and cancels itself when the
+position is gone. Any order can bring its own exit, which is placed as soon as the order fills.
 
 The time in force decides what happens to the part that cannot trade at once:
 
@@ -142,6 +147,15 @@ curl localhost:8080/api/orders -H 'content-type: application/json' -d '{
 }'
 ```
 
+An order with its own protection, which takes the profit at 200.00 and trails the price by 5.00:
+
+```json
+{
+  "account": 1, "client_order_id": "protected", "symbol": "NOVA", "side": "buy",
+  "type": "market", "qty": 10, "exit": { "target": "200.00", "trail": "5.00" }
+}
+```
+
 Sending the same `client_order_id` again returns the first order instead of placing a second one, so
 it is safe to retry. An order that fails a risk check is still recorded: it comes back with the status
 `rejected` and the reason.
@@ -179,7 +193,6 @@ the books must balance to the cent, and replaying the journal must give the same
 ## Not included
 
 - Logins and connections to real brokers.
-- Linked orders, such as a profit target and a stop on the same position.
 - Holidays, dividends, stock splits, companies that fail to pay, and exercising options early.
 - Interest on cash that sits in the account, and fees for borrowing shares to sell short.
 - Lower margin for positions that offset each other.

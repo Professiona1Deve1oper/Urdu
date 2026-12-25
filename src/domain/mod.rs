@@ -18,7 +18,7 @@ pub use engine::{Amendment, Engine, Error};
 pub use event::{Event, Recorded};
 pub use instrument::{BOND_FACE, BOND_MULTIPLIER, Fee, Instrument, OptionKind, Product};
 pub use money::{Money, Price};
-pub use order::{Order, OrderId, OrderRequest, Pricing, Side, Status, TimeInForce};
+pub use order::{Exit, Order, OrderId, OrderRequest, Pricing, Side, Status, TimeInForce};
 pub use quote::{CurvePoint, Quote, Rates, RepoRate};
 pub use repo::{Direction, Repo, RepoId};
 pub use risk::Rejection;

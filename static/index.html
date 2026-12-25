@@ -56,6 +56,7 @@
   form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 14px; }
   label { display: grid; gap: 3px; color: var(--quiet); font-size: 13px; }
   label input, label select { color: var(--text); font-size: 14px; }
+  .exits { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-top: 6px; }
   .wide { grid-column: 1 / -1; }
   .sides { display: flex; gap: 8px; }
   .sides label { flex: 1; position: relative; }
@@ -143,7 +144,7 @@
         </div>
         <label class="wide">Symbol<select name="symbol"></select></label>
         <label>Quantity<input name="qty" type="number" min="1" step="1" value="10" required></label>
-        <label>Type<select name="type"><option value="limit">Limit</option><option value="market">Market</option><option value="stop">Stop</option><option value="stop_limit">Stop with limit</option></select></label>
+        <label>Type<select name="type"><option value="limit">Limit</option><option value="market">Market</option><option value="stop">Stop</option><option value="stop_limit">Stop with limit</option><option value="exit">Close at a profit or loss</option></select></label>
         <label>Stop price<input name="stop_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" required></label>
         <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" required></label>
         <label class="wide">Time in force<select name="time_in_force">
@@ -152,6 +153,12 @@
           <option value="ioc">Immediate or cancel the rest</option>
           <option value="fok">Fill completely or cancel</option>
         </select></label>
+        <label>Trail by<input name="trail" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" placeholder="Optional"></label>
+        <details class="wide" id="protect"><summary>Protect it once it fills</summary><div class="exits">
+          <label>Take profit at<input name="exit_target" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50"></label>
+          <label>Stop loss at<input name="exit_stop" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50"></label>
+          <label>Trail by<input name="exit_trail" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50"></label>
+        </div></details>
         <p id="hint" class="wide quiet"></p>
         <button class="submit wide">Buy</button>
         <p id="message" class="wide" role="status"></p>

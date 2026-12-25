@@ -275,6 +275,8 @@ impl Engine {
             pricing: Pricing::Market,
             qty: qty.unsigned_abs(),
             time_in_force: TimeInForce::Ioc,
+            exit: None,
+            parent: None,
         };
         self.record(Event::OrderAccepted { order, request });
         self.trade(order);

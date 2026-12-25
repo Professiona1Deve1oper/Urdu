@@ -23,6 +23,8 @@ pub enum Event {
     OrderAmended { order: OrderId, qty: Qty, pricing: Pricing },
     /// The market price reached the order's stop price.
     OrderTriggered { order: OrderId, price: Price },
+    /// A trailing stop followed the market.
+    StopMoved { order: OrderId, stop: Price },
     /// `accrued` is the bond interest that the buyer pays to the seller.
     OrderFilled { order: OrderId, qty: Qty, price: Price, fee: Money, accrued: Money },
     OrderCanceled { order: OrderId, reason: String },
@@ -48,6 +50,7 @@ impl Event {
             | Event::OrderRejected { order, .. }
             | Event::OrderAmended { order, .. }
             | Event::OrderTriggered { order, .. }
+            | Event::StopMoved { order, .. }
             | Event::OrderFilled { order, .. }
             | Event::OrderCanceled { order, .. }
             | Event::OrderExpired { order, .. } => Some(*order),

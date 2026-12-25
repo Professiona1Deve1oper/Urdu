@@ -178,6 +178,8 @@ fn place(
         pricing,
         qty,
         time_in_force,
+        exit: None,
+        parent: None,
     })?;
     Ok(())
 }

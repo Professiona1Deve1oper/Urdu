@@ -221,7 +221,7 @@ function showChart({ symbol, points, trades, orders }) {
   $('chart-title').textContent = named ? `${symbol} · ${instrument.name}` : instrument?.name ?? symbol;
   const now = Number(points.at(-1)?.price);
   const lines = orders
-    .map((o) => (isWaiting(o) ? ['Stop', o.stop_price] : ['Limit', o.limit_price]))
+    .flatMap((o) => (o.type === 'exit' ? [['Take profit', o.limit_price], ['Stop loss', o.stop_price]] : isWaiting(o) ? [['Stop', o.stop_price]] : [['Limit', o.limit_price]]))
     // A line far from the price would squash the chart flat. The orders table still shows it.
     .filter(([, price]) => price && Math.abs(price / now - 1) < 0.02)
     .map(([kind, price]) => ({ y: Number(price), text: `${kind} ${price}` }));
@@ -279,8 +279,12 @@ function closePosition(position) {
   updateTicket();
 }
 
-const isWaiting = (order) => isOpen(order) && order.stop_price && !order.triggered;
+const isWaiting = (order) => isOpen(order) && order.stop_price && !order.triggered && order.type !== 'exit';
 function priceOf(order) {
+  if (order.type === 'exit') {
+    const parts = [['profit at', order.limit_price], ['stop at', order.stop_price], ['trailing by', order.trail]];
+    return parts.filter(([, at]) => at).map(([text, at]) => `${text} ${price(order.symbol, at)}`).join(', ') || 'Market';
+  }
   const limit = order.limit_price ? price(order.symbol, order.limit_price) : 'Market';
   return order.stop_price ? `${limit}, stop ${price(order.symbol, order.stop_price)}` : limit;
 }
@@ -301,14 +305,19 @@ function describe({ event: e }) {
   const at = (pricing) => {
     if (pricing === 'market') return 'at the market price';
     if (pricing.limit) return `at ${pricing.limit} or better`;
+    if (pricing.exit) {
+      const { target, stop, trail } = pricing.exit;
+      return ['to close', target && `at a profit from ${target}`, stop && `at a loss from ${stop}`, trail && `trailing by ${trail}`].filter(Boolean).join(', ');
+    }
     const { stop, limit } = pricing.stop;
     return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
   };
   switch (e.type) {
-    case 'order_accepted': return `Accepted: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}`;
+    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}`;
     case 'order_rejected': return `Rejected: ${e.reason}`;
     case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
     case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
+    case 'stop_moved': return `Stop moved to ${e.stop}`;
     case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, fee ${e.fee}${/[1-9]/.test(e.accrued) ? `, bond interest ${e.accrued}` : ''}`;
     case 'order_canceled': return `Canceled: ${e.reason}`;
     case 'order_expired': return `Expired: ${e.reason}`;
@@ -334,7 +343,7 @@ async function showDetails(id) {
   amend.hidden = !isOpen(order);
   amend.qty.value = order.qty;
   // Only prices that can still be changed are shown.
-  for (const [name, usable] of [['limit_price', order.limit_price], ['stop_price', isWaiting(order)]]) {
+  for (const [name, usable] of [['limit_price', order.limit_price], ['stop_price', order.stop_price && !order.triggered]]) {
     amend[name].value = order[name] || '';
     amend[name].disabled = !usable;
     amend[name].parentElement.hidden = !usable;
@@ -370,8 +379,14 @@ async function act(action) {
 
 // The price fields that apply to this kind of order.
 function prices(form) {
-  const used = ['limit_price', 'stop_price'].filter((name) => !form[name].disabled);
+  const used = ['limit_price', 'stop_price', 'trail'].filter((name) => form[name] && !form[name].disabled && form[name].value);
   return Object.fromEntries(used.map((name) => [name, form[name].value]));
+}
+
+// The exit to place once the order fills, if one was asked for.
+function exitOf(form) {
+  const wanted = ['target', 'stop', 'trail'].filter((name) => form.type.value !== 'exit' && form['exit_' + name].value);
+  return wanted.length ? { exit: Object.fromEntries(wanted.map((name) => [name, form['exit_' + name].value])) } : {};
 }
 
 function updateTicket() {
@@ -380,17 +395,26 @@ function updateTicket() {
   stopOnly.disabled = !selling;
   if (!selling && ticket.type.value === 'stop') ticket.type.value = 'stop_limit';
   const type = ticket.type.value;
-  const stops = type.startsWith('stop');
+  const exits = type === 'exit';
+  const stops = type.startsWith('stop') || exits;
   ticket.limit_price.disabled = type === 'market' || type === 'stop';
   ticket.stop_price.disabled = !stops;
-  for (const name of ['limit_price', 'stop_price']) ticket[name].parentElement.hidden = ticket[name].disabled;
+  ticket.trail.disabled = !exits;
+  for (const [name, title] of [['limit_price', exits ? 'Take profit at' : 'Limit price'], ['stop_price', exits ? 'Stop loss at' : 'Stop price'], ['trail', 'Trail by']]) {
+    const field = ticket[name];
+    field.parentElement.hidden = field.disabled;
+    field.parentElement.firstChild.data = title;
+    field.required = !exits;
+    field.placeholder = exits ? 'Optional' : '';
+  }
+  $('protect').hidden = exits;
   for (const option of ticket.time_in_force.options) {
     const waits = ['day', 'gtc'].includes(option.value);
     option.disabled = type === 'market' ? waits : stops && !waits;
   }
   if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = stops ? 'gtc' : 'ioc';
   const instrument = find(ticket.symbol.value);
-  const stopHint = !stops ? '' : selling
+  const stopHint = exits ? ' Fill in at least one price. It only ever closes a position you have.' : !stops ? '' : selling
     ? ' Sells once the bid falls to the stop price. Use it to limit a loss.'
     : ' Buys once the ask rises to the stop price, and never above the limit.';
   $('hint').textContent = (instrument ? explain(instrument, selling) : '') + stopHint;
@@ -425,12 +449,13 @@ ticket.onsubmit = async (event) => {
     const order = await api('POST', '/orders', {
       account, client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
       type: ticket.type.value, qty: Number(ticket.qty.value), time_in_force: ticket.time_in_force.value,
-      ...prices(ticket),
+      ...prices(ticket), ...exitOf(ticket),
     });
     const failed = order.status === 'rejected';
     const status = isWaiting(order) ? `waiting for ${order.stop_price}` : STATUS[order.status].toLowerCase();
     say(`Order #${order.id}: ${status}${order.reason ? ', ' + order.reason : ''}`, failed ? 'down' : '');
     clientOrderId = crypto.randomUUID();
+    for (const name of ['target', 'stop', 'trail']) if (!failed) ticket['exit_' + name].value = '';
   } catch (error) {
     // After a lost connection the id stays the same, so trying again cannot place it twice.
     if (!(error instanceof TypeError)) clientOrderId = crypto.randomUUID();

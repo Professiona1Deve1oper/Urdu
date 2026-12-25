@@ -86,6 +86,8 @@ impl Desk {
             pricing,
             qty,
             time_in_force: tif,
+            exit: None,
+            parent: None,
         }
     }
 
@@ -290,6 +292,124 @@ fn shares_in_a_stop_order_cannot_be_sold_twice() {
     desk.assert_rejected(second, "not enough to sell");
 }
 
+// ---- Exits ----
+
+fn exit(target: Option<&str>, stop: Option<&str>, trail: Option<&str>) -> Exit {
+    Exit { target: target.map(price), stop: stop.map(price), trail: trail.map(price) }
+}
+
+impl Desk {
+    fn exit(&mut self, side: Side, qty: Qty, exit: Exit) -> OrderId {
+        let request = self.request(side, qty, Pricing::Exit(exit), Gtc);
+        self.engine.place(request).unwrap().0
+    }
+
+    fn position(&self) -> i64 {
+        self.engine.account(self.account).unwrap().position_qty(SYMBOL)
+    }
+}
+
+#[test]
+fn an_exit_takes_the_profit_or_stops_the_loss_but_never_both() {
+    for (bid, ask, value) in [("111.00", "112.00", "1110"), ("89.00", "90.00", "890")] {
+        let mut desk = desk();
+        desk.market(Buy, 10);
+        let id = desk.exit(Sell, 10, exit(Some("110.00"), Some("90.00"), None));
+        desk.quote("100.00", "101.00", 100);
+        assert_eq!(desk.order(id).status, Status::New);
+        desk.quote(bid, ask, 100);
+        assert_eq!(desk.order(id).filled_value, money(value));
+        assert_eq!(desk.position(), 0);
+        desk.quote("50.00", "51.00", 100);
+        desk.quote("150.00", "151.00", 100);
+        assert_eq!(desk.position(), 0);
+    }
+}
+
+#[test]
+fn a_trailing_stop_follows_profits_and_never_moves_back() {
+    let mut desk = desk();
+    desk.market(Buy, 10);
+    let id = desk.exit(Sell, 10, exit(None, None, Some("5.00")));
+    assert_eq!(desk.order(id).stop, Some(price("94.00")));
+    desk.quote("120.00", "121.00", 100);
+    desk.quote("116.00", "117.00", 100);
+    assert_eq!(desk.order(id).stop, Some(price("115.00")));
+    desk.quote("114.50", "115.50", 100);
+    assert_eq!(desk.order(id).filled_value, money("1145"));
+}
+
+#[test]
+fn an_exit_can_come_with_the_order_and_grows_as_it_fills() {
+    let mut desk = desk();
+    desk.quote("99.00", "100.00", 4);
+    let request = OrderRequest {
+        exit: Some(exit(Some("110.00"), Some("95.00"), None)),
+        ..desk.request(Buy, 10, Pricing::Limit(price("100.00")), Gtc)
+    };
+    let parent = desk.engine.place(request).unwrap().0;
+    let child = desk.engine.orders(desk.account).next().unwrap().clone();
+    assert_eq!((child.request.parent, child.qty, child.status), (Some(parent), 4, Status::New));
+    desk.quote("99.00", "100.00", 6);
+    assert_eq!((desk.order(child.id).qty, desk.position()), (10, 10));
+    // Only four can be sold at first, but the rest follows.
+    desk.quote("94.00", "95.50", 4);
+    assert_eq!(desk.position(), 6);
+    desk.quote("96.00", "97.00", 100);
+    assert_eq!((desk.position(), desk.order(child.id).status), (0, Status::Filled));
+}
+
+#[test]
+fn an_exit_never_opens_a_position_of_its_own() {
+    let mut desk = desk_with(Limits::default(), 0);
+    let early = desk.exit(Sell, 1, exit(None, Some("90.00"), None));
+    desk.assert_rejected(early, "0 can be closed");
+    desk.market(Buy, 10);
+    let first = desk.exit(Sell, 10, exit(None, Some("90.00"), None));
+    let second = desk.exit(Sell, 1, exit(None, Some("90.00"), None));
+    desk.assert_rejected(second, "0 can be closed");
+    // Selling some by hand leaves only the rest for the exit.
+    desk.market(Sell, 6);
+    desk.quote("80.00", "81.00", 100);
+    assert_eq!((desk.order(first).filled, desk.position()), (4, 0));
+    assert_eq!(desk.order(first).status, Status::Canceled);
+}
+
+#[test]
+fn a_short_position_can_have_an_exit_too() {
+    let mut desk = desk_with(Limits::default(), 0);
+    let request = OrderRequest {
+        exit: Some(exit(Some("80.00"), None, Some("5.00"))),
+        ..desk.request(Sell, 10, Pricing::Market, Ioc)
+    };
+    desk.engine.place(request).unwrap();
+    let id = desk.engine.orders(desk.account).next().unwrap().id;
+    assert_eq!(desk.order(id).stop, Some(price("105.00")));
+    desk.quote("89.00", "90.00", 100);
+    assert_eq!(desk.order(id).stop, Some(price("95.00")));
+    desk.quote("95.00", "96.00", 100);
+    assert_eq!((desk.position(), desk.summary().realized), (0, money("30")));
+}
+
+#[test]
+fn exits_on_the_wrong_side_are_refused() {
+    let mut desk = desk();
+    let bad = [
+        exit(None, None, None),
+        exit(Some("90.00"), Some("95.00"), None),
+        exit(Some("99.00"), None, None),
+        exit(None, Some("101.00"), None),
+        exit(None, None, Some("0")),
+    ];
+    for exit in bad {
+        let request = OrderRequest {
+            exit: Some(exit),
+            ..desk.request(Buy, 1, Pricing::Limit(price("100.00")), Gtc)
+        };
+        assert!(matches!(desk.engine.place(request), Err(Error::Invalid(_))), "{exit:?}");
+    }
+}
+
 // ---- Cancel and amend ----
 
 #[test]
@@ -486,6 +606,7 @@ fn the_books_always_balance() {
         let (mut fills, mut triggered) = (0, 0);
         for step in 0..1_500 {
             desk.engine.set_time(step);
+            let orders = desk.engine.orders(desk.account).len().max(1) as u64;
             match random.u32(0..10) {
                 0..=3 => {
                     let side = if random.bool() { Buy } else { Sell };
@@ -502,14 +623,22 @@ fn the_books_always_balance() {
                         3 | 4 => (Pricing::Stop { stop: at, limit: Some(further) }, Day),
                         _ => (Pricing::Limit(at), Gtc),
                     };
-                    let request = desk.request(side, random.u64(1..=60), pricing, tif);
+                    let mut request = desk.request(side, random.u64(1..=60), pricing, tif);
+                    if side == Buy && random.u32(0..3) == 0 {
+                        let entry = pricing.limit().map_or(mid, |limit| limit.micros() / 10_000);
+                        request.exit = Some(Exit {
+                            target: random.bool().then(|| Price::from_cents(entry + 200)),
+                            stop: Some(Price::from_cents(entry - 150)),
+                            trail: random.bool().then(|| Price::from_cents(100)),
+                        });
+                    }
                     desk.engine.place(request).unwrap();
                 }
                 4 if desk.placed > 0 => {
-                    let _ = desk.engine.cancel(random.u64(1..=desk.placed.into()));
+                    let _ = desk.engine.cancel(random.u64(1..=orders));
                 }
                 5 if desk.placed > 0 => {
-                    let id = random.u64(1..=desk.placed.into());
+                    let id = random.u64(1..=orders);
                     let at = Price::from_cents(mid + random.i64(-300..=300));
                     let _ = desk.engine.amend(
                         id,
