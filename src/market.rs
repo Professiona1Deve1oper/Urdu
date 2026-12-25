@@ -60,6 +60,8 @@ const FIRST_CURVE: [(f64, f64); 6] =
 const LOWEST_RATE: f64 = 0.05;
 const HIGHEST_RATE: f64 = 15.0;
 const REPO_TERMS: [u32; 3] = [1, 7, 30];
+/// How far a price moves when an order takes everything on offer, as a share of it.
+const IMPACT: f64 = 0.001;
 
 const INDEX: &str = "INDEX";
 const OIL: &str = "OIL";
@@ -533,11 +535,22 @@ pub fn tick(engine: &mut Engine) {
             symbol if is_currency(symbol) => draw(0.0002),
             _ => mood + draw(0.0012),
         };
+        let step = step + pressure(engine, symbol);
         let (low, high) = limits(symbol);
         *spot = (*spot * (1.0 + step)).clamp(low, high);
     }
     move_curve(&mut view.curve, draw(0.006), draw(0.003), 0.0002);
     publish(engine, &view);
+}
+
+/// Buying everything on offer pushes the price up, and selling to every bidder pushes it down.
+/// That is why it pays to trade a large quantity slowly.
+fn pressure(engine: &Engine, symbol: &str) -> f64 {
+    match engine.quote(symbol) {
+        Some(quote) if quote.ask_size == 0 => IMPACT,
+        Some(quote) if quote.bid_size == 0 => -IMPACT,
+        _ => 0.0,
+    }
 }
 
 /// Makes a sudden change really happen. Volatility and time stay as they are.

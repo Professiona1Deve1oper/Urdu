@@ -88,7 +88,8 @@ An exit has a target, a stop, or both. Its stop can also trail: it follows the b
 distance and never moves back. An exit only makes a position smaller, and cancels itself when the
 position is gone. Any order can bring its own exit, which is placed as soon as the order fills.
 
-A large limit order can be spread over time with `spread_seconds`. It trades in 20 equal pieces, and
+An order that takes everything on offer moves the price by 0.1%, so large orders get expensive. A limit
+order can be spread over time with `spread_seconds`. It trades in 20 equal pieces, and
 what a piece could not fill is added to the next one. Click an order to see how its average price
 compares with the price when it was placed, which shows if spreading it was worth it.
 

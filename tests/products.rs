@@ -613,6 +613,25 @@ fn selling_the_exposure_hedges_an_option() {
     assert!(before > 80.0 && (0.0..before / 8.0).contains(&after.profit(&rise)));
 }
 
+#[test]
+fn a_large_order_moves_the_price_and_a_small_one_does_not() {
+    let price_after = |qty: Qty| {
+        fastrand::seed(3);
+        let mut desk = full_market("1000000");
+        for _ in 0..30 {
+            if qty > 0 {
+                desk.place("NOVA", Buy, qty, Pricing::Market);
+            }
+            market::tick(&mut desk.engine);
+        }
+        desk.engine.quote("NOVA").unwrap().mid().as_f64()
+    };
+    let calm = price_after(0);
+    assert_eq!(price_after(10), calm);
+    // 30 pushes of 0.1% each, unless money runs out first.
+    assert!(price_after(1_000) > calm * 1.004);
+}
+
 fn view_price(desk: &Desk, symbol: &str) -> f64 {
     desk.engine.quote(symbol).unwrap().mid().as_f64()
 }

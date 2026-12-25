@@ -52,15 +52,26 @@ the lower price.
 
 ### 4. Large orders
 
-1. Buy 1,000 NOVA with type **Market**. Only part of it fills, because only a few hundred shares are
-   on offer. The rest is canceled.
-2. Buy 1,000 NOVA with a limit 2.00 above the price, spread over 1 minute.
-3. After a minute, click the order. It compares your average price with the price at the start.
+1. Buy 1,000 NOVA with type **Market**. Usually only part of it fills, because only a few hundred
+   shares are on offer. The rest is canceled.
+2. Buy 3,000 NOVA with a limit 5.00 above the price. It takes everything on offer each second, and
+   the price climbs away from you.
+3. Do it again, spread over 1 minute. When it is done, click both orders. Each compares your average
+   price with the price at the start.
 
-**Look for:** the result is random here, sometimes better and sometimes worse. In real markets a large
-order pushes the price away from you, which is why people split it up.
+**Look for:** taking everything on offer moves the price by 0.1%, so a hurried order pays more and
+more. A slow one avoids that, but the price can wander off while you wait. Over 600 simulated markets,
+buying 3,000 NOVA gave this:
 
-**Read:** `due` and `slippage` in `src/domain/order.rs`.
+| | Average cost | A single order varies by about |
+|---|---|---|
+| At once | 1,350 | 700 |
+| Over 1 minute | 500 | 2,000 |
+| Over 5 minutes | 500 | 4,500 |
+
+Slower is cheaper on average, but less certain. Every trading desk has to make that choice.
+
+**Read:** `due` and `slippage` in `src/domain/order.rs`, and `pressure` in `src/market.rs`.
 
 ## Part 2: The products
 
