@@ -10,8 +10,8 @@ use std::{
 };
 
 use crate::domain::{
-    AccountId, Engine, Error, Limits, Money, OrderRequest, Price, Pricing, Qty, Quote, Side,
-    TimeInForce,
+    AccountId, Engine, Error, Limits, Money, OrderRequest, Price, Pricing, Product, Qty, Quote,
+    Side, TimeInForce,
 };
 
 const NAME: &str = "Trading bot";
@@ -34,7 +34,7 @@ pub struct Bot {
     prices: HashMap<String, Prices>,
 }
 
-/// Recent prices of one symbol, in cents.
+/// Recent prices of one symbol, in millionths.
 #[derive(Debug, Default)]
 struct Prices {
     recent: VecDeque<i64>,
@@ -104,10 +104,11 @@ impl Bot {
     /// Looks at the latest quotes and trades if it is running. It keeps watching while stopped, so
     /// it can start without waiting.
     pub fn on_quotes(&mut self, engine: &mut Engine) -> Result<(), Error> {
-        let quotes: Vec<Quote> = engine.quotes().cloned().collect();
+        let stocks = engine.market().filter(|(stock, _)| stock.product == Product::Stock);
+        let quotes: Vec<Quote> = stocks.map(|(_, quote)| quote.clone()).collect();
         for quote in quotes {
             let prices = self.prices.entry(quote.symbol.clone()).or_default();
-            let trend = prices.add((quote.bid.cents() + quote.ask.cents()) / 2);
+            let trend = prices.add(quote.mid().micros());
             if let (Some(account), Some(trend)) = (self.account, trend) {
                 trade(engine, account, &quote, trend)?;
             }
@@ -121,7 +122,7 @@ fn trade(engine: &mut Engine, id: AccountId, quote: &Quote, trend: Trend) -> Res
         return Ok(());
     }
     if holding(engine, id, &quote.symbol)?.is_none() && trend == Trend::Turned {
-        let qty = (POSITION_VALUE.cents() / quote.ask.cents()) as Qty;
+        let qty = (POSITION_VALUE.cents() * 10_000 / quote.ask.micros()) as Qty;
         if qty > 0 {
             place(engine, id, quote, Side::Buy, qty, Pricing::Market)?;
         }
@@ -150,9 +151,9 @@ fn trade(engine: &mut Engine, id: AccountId, quote: &Quote, trend: Trend) -> Res
 fn holding(engine: &Engine, id: AccountId, symbol: &str) -> Result<Option<(Qty, Price)>, Error> {
     let position = engine.account(id)?.positions.get(symbol).filter(|position| position.qty > 0);
     Ok(position.map(|position| {
-        let average = position.cost.cents() / position.qty as i64;
+        let average = position.cost.cents() / position.qty;
         let stop = average * (10_000 - STOP_LOSS_BPS) / 10_000;
-        (position.qty, Price::from_cents(stop.max(1)))
+        (position.qty as Qty, Price::from_cents(stop.max(1)))
     }))
 }
 
@@ -184,7 +185,7 @@ fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Order, Status};
+    use crate::domain::{Fee, Instrument, Order, Status};
 
     /// Feeds the bot a price a second and returns its orders, oldest first.
     fn run(bot: &mut Bot, engine: &mut Engine, mids: impl IntoIterator<Item = i64>) -> Vec<Order> {
@@ -201,7 +202,6 @@ mod tests {
         engine
             .update_quote(Quote {
                 symbol: "NOVA".into(),
-                name: "Nova Energy".into(),
                 bid: Price::from_cents(mid - 1),
                 ask: Price::from_cents(mid + 1),
                 bid_size: size,
@@ -212,6 +212,15 @@ mod tests {
 
     fn started() -> (Bot, Engine) {
         let (mut bot, mut engine) = (Bot::default(), Engine::default());
+        let nova = Instrument {
+            symbol: "NOVA".into(),
+            name: "Nova Energy".into(),
+            tick: Price::from_cents(1),
+            multiplier: 1,
+            fee: Fee::Bps(5),
+            product: Product::Stock,
+        };
+        engine.list(nova).unwrap();
         assert_eq!(bot.start(&mut engine), Ok(1));
         (bot, engine)
     }

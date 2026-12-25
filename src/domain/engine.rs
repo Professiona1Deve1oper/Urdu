@@ -1,98 +1,25 @@
 //! The order engine. Commands check the rules and record events; only [`Engine::apply`] changes
 //! accounts and orders. Replaying the same events therefore always rebuilds the same state.
+//!
+//! Orders are handled here, the end of a day and repos in `settlement.rs`, and totals in
+//! `summary.rs`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{
-    Account, AccountId, Limits, Money, Order, OrderId, OrderRequest, Position, Price, Pricing, Qty,
-    Quote, Rejection, Side, Status, TimeInForce,
-    risk::{self, Reserved},
+    Account, AccountId, Date, Event, Instrument, Limits, Money, Order, OrderId, OrderRequest,
+    Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side,
+    Status, TimeInForce,
+    margin::{Pending, Terms},
+    risk::{self, Standing},
 };
 
 const MAX_DEPOSIT: Money = Money::from_cents(100_000_000_000);
 const MAX_ORDER_QTY: Qty = 1_000_000;
-const MAX_POSITION: Qty = 10_000_000;
-const MAX_FEE_BPS: u32 = 1_000;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Event {
-    AccountOpened {
-        account: AccountId,
-        name: String,
-        deposit: Money,
-        limits: Limits,
-    },
-    TradingHalted {
-        account: AccountId,
-        reason: String,
-    },
-    TradingResumed {
-        account: AccountId,
-    },
-    OrderAccepted {
-        order: OrderId,
-        request: OrderRequest,
-    },
-    OrderRejected {
-        order: OrderId,
-        request: OrderRequest,
-        reason: String,
-    },
-    OrderAmended {
-        order: OrderId,
-        qty: Qty,
-        pricing: Pricing,
-    },
-    /// The market price reached the order's stop price.
-    OrderTriggered {
-        order: OrderId,
-        price: Price,
-    },
-    OrderFilled {
-        order: OrderId,
-        qty: Qty,
-        price: Price,
-        fee: Money,
-    },
-    OrderCanceled {
-        order: OrderId,
-        reason: String,
-    },
-    OrderExpired {
-        order: OrderId,
-        reason: String,
-    },
-}
-
-impl Event {
-    pub fn order(&self) -> Option<OrderId> {
-        match self {
-            Event::OrderAccepted { order, .. }
-            | Event::OrderRejected { order, .. }
-            | Event::OrderAmended { order, .. }
-            | Event::OrderTriggered { order, .. }
-            | Event::OrderFilled { order, .. }
-            | Event::OrderCanceled { order, .. }
-            | Event::OrderExpired { order, .. } => Some(*order),
-            Event::AccountOpened { .. }
-            | Event::TradingHalted { .. }
-            | Event::TradingResumed { .. } => None,
-        }
-    }
-}
-
-/// An event with its place in the journal.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Recorded {
-    pub seq: u64,
-    /// Milliseconds since the Unix epoch.
-    pub at: u64,
-    pub event: Event,
-}
+const MAX_POSITION: Qty = 1_000_000;
+const MAX_MULTIPLIER: Qty = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum Error {
@@ -115,36 +42,21 @@ pub struct Amendment {
     pub stop: Option<Price>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct PositionSummary {
-    pub symbol: String,
-    pub qty: Qty,
-    pub cost: Money,
-    pub market_value: Money,
-    pub unrealized: Money,
-    pub realized: Money,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AccountSummary {
-    pub account: Account,
-    /// Cash set aside for open buy orders.
-    pub reserved: Money,
-    pub buying_power: Money,
-    pub equity: Money,
-    pub realized: Money,
-    pub unrealized: Money,
-    pub positions: Vec<PositionSummary>,
-}
-
 #[derive(Debug, Default)]
 pub struct Engine {
     now: u64,
     seq: u64,
-    accounts: BTreeMap<AccountId, Account>,
+    pub(super) date: Date,
+    pub(super) instruments: BTreeMap<String, Instrument>,
+    pub(super) delisted: BTreeSet<String>,
+    pub(super) accounts: BTreeMap<AccountId, Account>,
+    pub(super) repos: BTreeMap<RepoId, Repo>,
+    pub(super) repo_count: u64,
+    pub(super) quotes: BTreeMap<String, Quote>,
+    pub(super) rates: Rates,
     orders: BTreeMap<OrderId, Order>,
-    quotes: BTreeMap<String, Quote>,
     history: HashMap<OrderId, Vec<Recorded>>,
+    activity: HashMap<AccountId, Vec<Recorded>>,
     by_client_id: HashMap<(AccountId, String), OrderId>,
     by_account: HashMap<AccountId, Vec<OrderId>>,
     open_by_account: HashMap<AccountId, BTreeSet<OrderId>>,
@@ -191,14 +103,8 @@ impl Engine {
         if deposit < Money::ZERO || deposit > MAX_DEPOSIT {
             return invalid(format!("the deposit must be between 0.00 and {MAX_DEPOSIT}"));
         }
-        if limits.max_order_qty > MAX_ORDER_QTY
-            || limits.max_position > MAX_POSITION
-            || limits.fee_bps > MAX_FEE_BPS
-        {
-            return invalid(format!(
-                "limits are too high: at most {MAX_ORDER_QTY} shares an order, \
-                 {MAX_POSITION} shares a position and {MAX_FEE_BPS} basis points in fees"
-            ));
+        if limits.max_order_qty > MAX_ORDER_QTY || limits.max_position > MAX_POSITION {
+            return invalid(format!("quantity limits can be at most {MAX_ORDER_QTY}"));
         }
         let account = self.accounts.len() as AccountId + 1;
         self.record(Event::AccountOpened { account, name: name.to_owned(), deposit, limits });
@@ -215,15 +121,84 @@ impl Engine {
             text => text.chars().take(200).collect(),
         };
         self.record(Event::TradingHalted { account, reason });
-        for order in self.open_orders(account) {
-            self.record(Event::OrderCanceled { order, reason: "trading was halted".into() });
-        }
+        self.cancel_all(account, "trading was halted");
         Ok(())
     }
 
     pub fn resume(&mut self, account: AccountId) -> Result<(), Error> {
         if self.account(account)?.halted.is_some() {
             self.record(Event::TradingResumed { account });
+        }
+        Ok(())
+    }
+
+    // ---- Instruments and market data ----
+
+    pub fn list(&mut self, instrument: Instrument) -> Result<(), Error> {
+        if self.instruments.contains_key(&instrument.symbol) {
+            return conflict("this symbol was already used");
+        }
+        // This is what keeps every trade an exact number of cents.
+        let cents = instrument.tick.micros() * instrument.multiplier as i64;
+        if instrument.tick.micros() <= 0
+            || !(1..=MAX_MULTIPLIER).contains(&instrument.multiplier)
+            || cents % 10_000 != 0
+        {
+            return invalid("one tick has to be worth a whole number of cents");
+        }
+        self.record(Event::InstrumentListed { instrument });
+        Ok(())
+    }
+
+    pub fn is_listed(&self, symbol: &str) -> bool {
+        self.instruments.contains_key(symbol) && !self.delisted.contains(symbol)
+    }
+
+    pub fn update_rates(&mut self, rates: Rates) {
+        self.rates = rates;
+    }
+
+    /// Takes a new quote and triggers the stop orders it reaches. Then it fills the orders that can
+    /// trade, best price first and then oldest first.
+    pub fn update_quote(&mut self, quote: Quote) -> Result<(), Error> {
+        if !self.is_listed(&quote.symbol) {
+            return Err(Error::NotFound("symbol"));
+        }
+        let tick = self.instruments[&quote.symbol].tick;
+        if quote.bid.micros() <= 0
+            || quote.ask <= quote.bid
+            || quote.ask > Price::MAX
+            || !quote.bid.is_on_tick(tick)
+            || !quote.ask.is_on_tick(tick)
+        {
+            return invalid("a quote needs 0 < bid < ask, both on the tick");
+        }
+        let open = |engine: &Engine| -> Vec<OrderId> {
+            engine.open_by_symbol.get(&quote.symbol).into_iter().flatten().copied().collect()
+        };
+        for order in open(self) {
+            let price = quote.price_for(self.orders[&order].request.side);
+            if self.orders[&order].is_triggered_by(price) {
+                self.record(Event::OrderTriggered { order, price });
+            }
+        }
+
+        let mut reached: Vec<&Order> = open(self)
+            .iter()
+            .map(|id| &self.orders[id])
+            .filter(|order| order.is_marketable_at(quote.price_for(order.request.side)))
+            .collect();
+        reached.sort_by_key(|order| {
+            // Only triggered sell stops can wait without a limit. They take any price, so they
+            // go first.
+            let limit = order.pricing.limit().map_or(0, Price::micros);
+            (-limit * order.request.side.sign(), order.priority)
+        });
+        let reached: Vec<OrderId> = reached.into_iter().map(|order| order.id).collect();
+
+        self.quotes.insert(quote.symbol.clone(), quote);
+        for id in reached {
+            self.trade(id);
         }
         Ok(())
     }
@@ -239,15 +214,17 @@ impl Engine {
         if request.qty == 0 {
             return invalid("the quantity must be at least 1");
         }
-        validate_pricing(request.side, request.pricing)?;
         if request.pricing == Pricing::Market && request.time_in_force.can_rest() {
             return invalid("a market order trades immediately, so use ioc or fok");
         }
         if request.pricing.stop().is_some() && !request.time_in_force.can_rest() {
             return invalid("a stop order has to wait, so use day or gtc");
         }
-        let account = self.account(request.account)?;
-        let quote = self.quotes.get(&request.symbol).ok_or(Error::NotFound("symbol"))?;
+        self.account(request.account)?;
+        if !self.quotes.contains_key(&request.symbol) {
+            return Err(Error::NotFound("symbol"));
+        }
+        validate_pricing(&self.instruments[&request.symbol], request.side, request.pricing)?;
 
         let key = (request.account, request.client_order_id.clone());
         if let Some(&existing) = self.by_client_id.get(&key) {
@@ -258,11 +235,9 @@ impl Engine {
             };
         }
 
-        let id = self.orders.len() as OrderId + 1;
+        let id = self.next_order_id();
         let order = Order::new(id, request.clone());
-        let reserved = self.reserved(request.account, &request.symbol, None);
-        let checked = risk::check(account, reserved, quote, &order, request.qty, request.pricing);
-        match checked {
+        match self.check(&order, request.qty, request.pricing) {
             // Rejected orders are kept too: a record of what was refused, and why.
             Err(rejection) => {
                 let reason = rejection.to_string();
@@ -306,84 +281,41 @@ impl Engine {
         }
         if qty <= order.filled {
             return invalid(format!(
-                "{} shares are already filled, so the quantity must be higher; \
+                "{} are already filled, so the quantity must be higher; \
                  cancel the order to stop the rest",
                 order.filled
             ));
         }
-        validate_pricing(order.request.side, pricing)?;
-        let request = &order.request;
-        let account = self.account(request.account)?;
-        let quote = self.quotes.get(&request.symbol).ok_or(Error::NotFound("symbol"))?;
-        let reserved = self.reserved(request.account, &request.symbol, Some(id));
-        risk::check(account, reserved, quote, order, qty, pricing)?;
+        validate_pricing(&self.instruments[&order.request.symbol], order.request.side, pricing)?;
+        self.check(order, qty, pricing)?;
 
         self.record(Event::OrderAmended { order: id, qty, pricing });
         self.trade(id);
         Ok(())
     }
 
-    /// Ends the trading day, which expires every open day order.
-    pub fn close_session(&mut self) -> usize {
-        let expiring: Vec<OrderId> = self
-            .open_by_account
-            .values()
-            .flatten()
-            .copied()
-            .filter(|id| self.orders[id].request.time_in_force == TimeInForce::Day)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        for &order in &expiring {
-            self.record(Event::OrderExpired { order, reason: "the session closed".into() });
-        }
-        expiring.len()
-    }
-
-    // ---- Market ----
-
-    /// Takes a new quote and triggers the stop orders it reaches. Then it fills the orders that can
-    /// trade, best price first and then oldest first.
-    pub fn update_quote(&mut self, quote: Quote) -> Result<(), Error> {
-        if quote.bid.cents() <= 0 || quote.ask <= quote.bid || quote.ask > Price::MAX {
-            return invalid("a quote needs 0 < bid < ask");
-        }
-        let open = |engine: &Engine| -> Vec<OrderId> {
-            engine.open_by_symbol.get(&quote.symbol).into_iter().flatten().copied().collect()
+    fn check(&self, order: &Order, qty: Qty, pricing: Pricing) -> Result<(), Rejection> {
+        let OrderRequest { account, symbol, .. } = &order.request;
+        let account = &self.accounts[account];
+        let (instrument, quote) = (&self.instruments[symbol], &self.quotes[symbol]);
+        // The size limits come first, so that these amounts cannot overflow.
+        let checked_qty = qty.min(account.limits.max_order_qty.saturating_add(order.filled));
+        let pending = order.pending(instrument, quote, checked_qty, pricing);
+        let standing = Standing {
+            account,
+            instrument,
+            quote,
+            buying: self.open_qty(account.id, symbol, Side::Buy, Some(order.id)),
+            selling: self.open_qty(account.id, symbol, Side::Sell, Some(order.id)),
+            pledged: self.pledged(account.id, symbol),
+            funds: self.funds(account, Some(order.id), None),
+            funds_after: self.funds(account, Some(order.id), Some((symbol, pending))),
         };
-        for order in open(self) {
-            let price = quote.price_for(self.orders[&order].request.side);
-            if self.orders[&order].is_triggered_by(price) {
-                self.record(Event::OrderTriggered { order, price });
-            }
-        }
-
-        let mut reached: Vec<&Order> = open(self)
-            .iter()
-            .map(|id| &self.orders[id])
-            .filter(|order| order.is_marketable_at(quote.price_for(order.request.side)))
-            .collect();
-        reached.sort_by_key(|order| {
-            // Only triggered sell stops can wait without a limit. They take any price, so they
-            // go first.
-            let limit = order.pricing.limit().map_or(0, Price::cents);
-            let best_first = match order.request.side {
-                Side::Buy => -limit,
-                Side::Sell => limit,
-            };
-            (best_first, order.priority)
-        });
-        let reached: Vec<OrderId> = reached.into_iter().map(|order| order.id).collect();
-
-        self.quotes.insert(quote.symbol.clone(), quote);
-        for id in reached {
-            self.trade(id);
-        }
-        Ok(())
+        risk::check(&standing, order, qty, pricing)
     }
 
     /// Trades an open order against the current quote, then deals with what is left.
-    fn trade(&mut self, id: OrderId) {
+    pub(super) fn trade(&mut self, id: OrderId) {
         let order = &self.orders[&id];
         let (side, time_in_force) = (order.request.side, order.request.time_in_force);
         let symbol = order.request.symbol.clone();
@@ -398,22 +330,97 @@ impl Engine {
             qty = 0;
         }
         if qty > 0 {
-            let fee_bps = self.accounts[&order.request.account].limits.fee_bps;
-            let fee = order.next_fee(price.notional(qty), fee_bps);
+            let instrument = &self.instruments[&symbol];
+            let fee = order.next_fee(instrument, instrument.value(price, qty as i64), qty);
+            let accrued = instrument.accrued(self.date).times(qty as i64);
             quote.take(side, qty);
-            self.record(Event::OrderFilled { order: id, qty, price, fee });
+            self.record(Event::OrderFilled { order: id, qty, price, fee, accrued });
         }
         if self.orders[&id].status.is_open() && !time_in_force.can_rest() {
             let reason = match (marketable, time_in_force) {
                 (false, _) => "the market price is not within the limit",
-                (true, TimeInForce::Fok) => "not enough shares to fill it completely",
-                (true, _) => "no more shares available at this price",
+                (true, TimeInForce::Fok) => "not enough on offer to fill it completely",
+                (true, _) => "nothing more on offer at this price",
             };
             self.record(Event::OrderCanceled { order: id, reason: reason.into() });
         }
     }
 
+    pub(super) fn next_order_id(&self) -> OrderId {
+        self.orders.len() as OrderId + 1
+    }
+
+    pub(super) fn cancel_all(&mut self, account: AccountId, reason: &str) {
+        for order in self.open_orders(account) {
+            self.record(Event::OrderCanceled { order, reason: reason.into() });
+        }
+    }
+
+    // ---- Money tied up ----
+
+    pub(super) fn terms(&self, symbol: &str) -> Option<Terms<'_>> {
+        let instrument = self.instruments.get(symbol)?;
+        Some(Terms {
+            instrument,
+            quote: self.quotes.get(symbol)?,
+            underlying: instrument.underlying().and_then(|u| self.quotes.get(u)).map(Quote::mid),
+            date: self.date,
+        })
+    }
+
+    /// The money that is still free if every open order fills in the worst way. `except` leaves an
+    /// order out, and `extra` adds one.
+    pub(super) fn funds(
+        &self,
+        account: &Account,
+        except: Option<OrderId>,
+        extra: Option<(&str, Pending)>,
+    ) -> Money {
+        let mut pending: BTreeMap<&str, Vec<Pending>> = BTreeMap::new();
+        for id in self.open_by_account.get(&account.id).into_iter().flatten() {
+            let order = &self.orders[id];
+            let symbol = order.request.symbol.as_str();
+            if let Some(terms) = self.terms(symbol).filter(|_| Some(*id) != except) {
+                let part = order.pending(terms.instrument, terms.quote, order.qty, order.pricing);
+                pending.entry(symbol).or_default().push(part);
+            }
+        }
+        if let Some((symbol, part)) = extra {
+            pending.entry(symbol).or_default().push(part);
+        }
+        for (symbol, position) in &account.positions {
+            if position.qty != 0 {
+                pending.entry(symbol).or_default();
+            }
+        }
+        let none = Position::default();
+        let effects = pending.iter().filter_map(|(&symbol, orders)| {
+            let position = account.positions.get(symbol).unwrap_or(&none);
+            Some(self.terms(symbol)?.worst_effect(position, orders))
+        });
+        account.cash + effects.sum()
+    }
+
+    pub(super) fn open_qty(
+        &self,
+        account: AccountId,
+        symbol: &str,
+        side: Side,
+        except: Option<OrderId>,
+    ) -> Qty {
+        let open = self.open_by_account.get(&account).into_iter().flatten();
+        open.filter(|&&id| Some(id) != except)
+            .map(|id| &self.orders[id])
+            .filter(|order| order.request.symbol == symbol && order.request.side == side)
+            .map(Order::remaining)
+            .sum()
+    }
+
     // ---- Queries ----
+
+    pub fn date(&self) -> Date {
+        self.date
+    }
 
     pub fn account(&self, id: AccountId) -> Result<&Account, Error> {
         self.accounts.get(&id).ok_or(Error::NotFound("account"))
@@ -431,46 +438,37 @@ impl Engine {
         self.history.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    /// What happened to an account besides its orders, oldest first.
+    pub fn activity(&self, account: AccountId) -> &[Recorded] {
+        self.activity.get(&account).map_or(&[], Vec::as_slice)
+    }
+
     /// An account's orders, newest first.
     pub fn orders(&self, account: AccountId) -> impl ExactSizeIterator<Item = &Order> {
         let ids = self.by_account.get(&account).map_or(&[][..], Vec::as_slice);
         ids.iter().rev().map(|id| &self.orders[id])
     }
 
+    /// Any instrument there has ever been, so that old positions can still be explained.
+    pub fn instrument(&self, symbol: &str) -> Option<&Instrument> {
+        self.instruments.get(symbol)
+    }
+
+    /// The instruments that trade now, with their quotes.
+    pub fn market(&self) -> impl Iterator<Item = (&Instrument, &Quote)> {
+        self.quotes.iter().map(|(symbol, quote)| (&self.instruments[symbol], quote))
+    }
+
+    pub fn quote(&self, symbol: &str) -> Option<&Quote> {
+        self.quotes.get(symbol)
+    }
+
     pub fn quotes(&self) -> impl Iterator<Item = &Quote> {
         self.quotes.values()
     }
 
-    pub fn summary(&self, id: AccountId) -> Result<AccountSummary, Error> {
-        let account = self.account(id)?;
-        let positions: Vec<PositionSummary> = account
-            .positions
-            .iter()
-            .map(|(symbol, position)| {
-                // Shares are worth what they could be sold for now, which is the bid.
-                let Position { qty, cost, realized } = *position;
-                let market_value = self.quotes.get(symbol).map_or(cost, |q| q.bid.notional(qty));
-                let unrealized = market_value - cost;
-                PositionSummary {
-                    symbol: symbol.clone(),
-                    qty,
-                    cost,
-                    market_value,
-                    unrealized,
-                    realized,
-                }
-            })
-            .collect();
-        let reserved = self.reserved(id, "", None).cash;
-        Ok(AccountSummary {
-            reserved,
-            buying_power: account.cash - reserved,
-            equity: account.cash + positions.iter().map(|p| p.market_value).sum(),
-            realized: positions.iter().map(|p| p.realized).sum(),
-            unrealized: positions.iter().map(|p| p.unrealized).sum(),
-            account: account.clone(),
-            positions,
-        })
+    pub fn rates(&self) -> &Rates {
+        &self.rates
     }
 
     fn open_order(&self, id: OrderId) -> Result<&Order, Error> {
@@ -487,37 +485,13 @@ impl Engine {
         conflict(format!("the order is already {status}"))
     }
 
-    fn open_orders(&self, account: AccountId) -> Vec<OrderId> {
+    pub(super) fn open_orders(&self, account: AccountId) -> Vec<OrderId> {
         self.open_by_account.get(&account).into_iter().flatten().copied().collect()
-    }
-
-    fn reserved(&self, account: AccountId, symbol: &str, except: Option<OrderId>) -> Reserved {
-        let fee_bps = self.accounts[&account].limits.fee_bps;
-        let mut reserved = Reserved::default();
-        for id in self.open_by_account.get(&account).into_iter().flatten() {
-            if Some(*id) == except {
-                continue;
-            }
-            let order = &self.orders[id];
-            let same_symbol = order.request.symbol == symbol;
-            // A waiting buy always has a limit, so the most it can cost is known.
-            match (order.request.side, order.pricing.limit()) {
-                (Side::Buy, Some(limit)) => {
-                    reserved.cash += order.cash_needed(order.qty, limit, fee_bps);
-                    if same_symbol {
-                        reserved.buying += order.remaining();
-                    }
-                }
-                (Side::Sell, _) if same_symbol => reserved.selling += order.remaining(),
-                _ => {}
-            }
-        }
-        reserved
     }
 
     // ---- Events ----
 
-    fn record(&mut self, event: Event) {
+    pub(super) fn record(&mut self, event: Event) {
         let recorded = Recorded { seq: self.seq + 1, at: self.now, event };
         self.apply(&recorded);
         self.unsaved.push(recorded);
@@ -526,6 +500,14 @@ impl Engine {
     fn apply(&mut self, recorded: &Recorded) {
         self.seq = recorded.seq;
         match &recorded.event {
+            Event::DayStarted { date } => self.date = *date,
+            Event::InstrumentListed { instrument } => {
+                self.instruments.insert(instrument.symbol.clone(), instrument.clone());
+            }
+            Event::InstrumentDelisted { symbol } => {
+                self.delisted.insert(symbol.clone());
+                self.quotes.remove(symbol);
+            }
             Event::AccountOpened { account, name, deposit, limits } => {
                 self.accounts.insert(
                     *account,
@@ -535,6 +517,7 @@ impl Engine {
                         deposited: *deposit,
                         cash: *deposit,
                         fees: Money::ZERO,
+                        interest: Money::ZERO,
                         limits: limits.clone(),
                         halted: None,
                         positions: BTreeMap::new(),
@@ -558,7 +541,8 @@ impl Engine {
             }
             Event::OrderAmended { order, qty, pricing } => {
                 let order = self.order_mut(*order);
-                // Asking for less keeps the place in the queue; a new price or more shares does not.
+                // Asking for less keeps the place in the queue; a new price or a larger quantity
+                // does not.
                 if *pricing != order.pricing || *qty > order.qty {
                     order.priority = recorded.seq;
                 }
@@ -571,25 +555,74 @@ impl Engine {
                 order.pricing = order.pricing.triggered();
                 order.priority = recorded.seq;
             }
-            Event::OrderFilled { order: id, qty, price, fee } => {
+            Event::OrderFilled { order: id, qty, price, fee, accrued } => {
+                let symbol = self.order_mut(*id).request.symbol.clone();
+                let value = self.instruments[&symbol].value(*price, *qty as i64);
                 let order = self.order_mut(*id);
                 order.filled += qty;
-                order.filled_value += price.notional(*qty);
+                order.filled_value += value;
                 order.fees += *fee;
                 order.status = Status::PartiallyFilled;
                 let done = order.remaining() == 0;
-                let OrderRequest { account, symbol, side, .. } = order.request.clone();
-                self.account_mut(account).settle(&symbol, side, *qty, *price, *fee);
+                let (account, side) = (order.request.account, order.request.side);
+                self.settle(account, &symbol, side, *qty, *price);
+                let account = self.account_mut(account);
+                let interest = -accrued.times(side.sign());
+                account.interest += interest;
+                account.fees += *fee;
+                account.cash += interest - *fee;
                 if done {
                     self.close(*id, Status::Filled, "");
                 }
             }
             Event::OrderCanceled { order, reason } => self.close(*order, Status::Canceled, reason),
             Event::OrderExpired { order, reason } => self.close(*order, Status::Expired, reason),
+            Event::MarginCalled { .. } => {}
+            Event::PositionSettled { account, symbol, price } => {
+                let instrument = self.instruments[symbol].clone();
+                let account = self.account_mut(*account);
+                let position = account.positions.entry(symbol.clone()).or_default();
+                let value = instrument.value(*price, position.qty);
+                let profit = value - position.cost;
+                position.cost = value;
+                position.realized += profit;
+                account.cash += profit;
+            }
+            Event::PositionExpired { account, symbol, price } => {
+                let qty = self.account_mut(*account).position_qty(symbol);
+                let side = if qty > 0 { Side::Sell } else { Side::Buy };
+                self.settle(*account, symbol, side, qty.unsigned_abs(), *price);
+            }
+            Event::CouponPaid { account, amount, .. } => {
+                let account = self.account_mut(*account);
+                account.cash += *amount;
+                account.interest += *amount;
+            }
+            Event::RepoOpened { repo } => {
+                self.repo_count += 1;
+                self.account_mut(repo.account).cash -= repo.value(repo.start);
+                self.repos.insert(repo.id, repo.clone());
+            }
+            Event::RepoClosed { account, repo, cash, interest } => {
+                self.repos.remove(repo);
+                let account = self.account_mut(*account);
+                account.cash += *cash;
+                account.interest += *interest;
+            }
         }
         if let Some(order) = recorded.event.order() {
             self.history.entry(order).or_default().push(recorded.clone());
         }
+        if let Some(account) = recorded.event.account() {
+            self.activity.entry(account).or_default().push(recorded.clone());
+        }
+    }
+
+    fn settle(&mut self, account: AccountId, symbol: &str, side: Side, qty: Qty, price: Price) {
+        let instrument = &self.instruments[symbol];
+        let account = self.accounts.get_mut(&account).expect(UNKNOWN);
+        let position = account.positions.entry(symbol.to_owned()).or_default();
+        account.cash += position.trade(instrument, side, qty, price);
     }
 
     fn add_order(&mut self, mut order: Order, priority: u64) {
@@ -615,18 +648,23 @@ impl Engine {
 
     // Events are only recorded after these lookups succeeded, so a miss means a damaged journal.
     fn account_mut(&mut self, id: AccountId) -> &mut Account {
-        self.accounts.get_mut(&id).expect("journal refers to an unknown account")
+        self.accounts.get_mut(&id).expect(UNKNOWN)
     }
 
     fn order_mut(&mut self, id: OrderId) -> &mut Order {
-        self.orders.get_mut(&id).expect("journal refers to an unknown order")
+        self.orders.get_mut(&id).expect(UNKNOWN)
     }
 }
 
-fn validate_pricing(side: Side, pricing: Pricing) -> Result<(), Error> {
+const UNKNOWN: &str = "the journal refers to something it never created";
+
+fn validate_pricing(instrument: &Instrument, side: Side, pricing: Pricing) -> Result<(), Error> {
     for price in [pricing.limit(), pricing.stop()].into_iter().flatten() {
-        if price.cents() <= 0 || price > Price::MAX {
-            return invalid(format!("prices must be between 0.01 and {}", Price::MAX));
+        if price.micros() <= 0 || price > Price::MAX {
+            return invalid(format!("prices must be above zero and at most {}", Price::MAX));
+        }
+        if !price.is_on_tick(instrument.tick) {
+            return invalid(format!("prices move in steps of {}", instrument.tick));
         }
     }
     match (side, pricing) {
@@ -643,10 +681,15 @@ fn validate_pricing(side: Side, pricing: Pricing) -> Result<(), Error> {
     }
 }
 
-fn invalid<T>(message: impl Into<String>) -> Result<T, Error> {
+/// The product of an instrument decides whether it can back a repo.
+pub(super) fn is_bond(instrument: &Instrument) -> bool {
+    matches!(instrument.product, Product::Bond { .. })
+}
+
+pub(super) fn invalid<T>(message: impl Into<String>) -> Result<T, Error> {
     Err(Error::Invalid(message.into()))
 }
 
-fn conflict<T>(message: impl Into<String>) -> Result<T, Error> {
+pub(super) fn conflict<T>(message: impl Into<String>) -> Result<T, Error> {
     Err(Error::Conflict(message.into()))
 }

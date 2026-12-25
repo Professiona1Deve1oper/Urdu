@@ -1,10 +1,10 @@
-//! Saves events, and the latest quotes, in SQLite.
+//! Saves events, and the latest quotes and interest rates, in SQLite.
 
 use std::{path::Path, time::Duration};
 
 use rusqlite::{Connection, Result, params};
 
-use crate::domain::{Quote, Recorded};
+use crate::domain::{Quote, Rates, Recorded};
 
 pub struct Journal {
     db: Connection,
@@ -24,6 +24,7 @@ impl Journal {
             "BEGIN IMMEDIATE;
              CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;
              CREATE TABLE IF NOT EXISTS quotes (symbol TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+             CREATE TABLE IF NOT EXISTS rates (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;
              COMMIT;",
         )?;
         Ok(Journal { db })
@@ -35,6 +36,10 @@ impl Journal {
 
     pub fn quotes(&self) -> Result<Vec<Quote>> {
         self.read("SELECT body FROM quotes ORDER BY symbol")
+    }
+
+    pub fn rates(&self) -> Result<Option<Rates>> {
+        Ok(self.read("SELECT body FROM rates")?.pop())
     }
 
     fn read<T: serde::de::DeserializeOwned>(&self, sql: &str) -> Result<Vec<T>> {
@@ -57,6 +62,7 @@ impl Journal {
         &mut self,
         events: &[Recorded],
         quotes: impl Iterator<Item = &'a Quote>,
+        rates: &Rates,
     ) -> Result<()> {
         let transaction = self.db.transaction()?;
         {
@@ -72,6 +78,11 @@ impl Journal {
             for quote in quotes {
                 upsert.execute(params![quote.symbol, to_json(quote)?])?;
             }
+            transaction.execute(
+                "INSERT INTO rates (id, body) VALUES (1, ?1)
+                 ON CONFLICT (id) DO UPDATE SET body = excluded.body",
+                params![to_json(rates)?],
+            )?;
         }
         transaction.commit()
     }

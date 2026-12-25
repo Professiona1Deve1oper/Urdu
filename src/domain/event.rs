@@ -1,0 +1,82 @@
+use serde::{Deserialize, Serialize};
+
+use super::{
+    AccountId, Date, Instrument, Limits, Money, OrderId, OrderRequest, Price, Pricing, Qty, Repo,
+    RepoId,
+};
+
+/// Everything that can happen. The journal of these events is the system of record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[rustfmt::skip]
+pub enum Event {
+    DayStarted { date: Date },
+    InstrumentListed { instrument: Instrument },
+    InstrumentDelisted { symbol: String },
+
+    AccountOpened { account: AccountId, name: String, deposit: Money, limits: Limits },
+    TradingHalted { account: AccountId, reason: String },
+    TradingResumed { account: AccountId },
+
+    OrderAccepted { order: OrderId, request: OrderRequest },
+    OrderRejected { order: OrderId, request: OrderRequest, reason: String },
+    OrderAmended { order: OrderId, qty: Qty, pricing: Pricing },
+    /// The market price reached the order's stop price.
+    OrderTriggered { order: OrderId, price: Price },
+    /// `accrued` is the bond interest that the buyer pays to the seller.
+    OrderFilled { order: OrderId, qty: Qty, price: Price, fee: Money, accrued: Money },
+    OrderCanceled { order: OrderId, reason: String },
+    OrderExpired { order: OrderId, reason: String },
+
+    /// Losses came too close to the money set aside, so positions on margin are being closed.
+    MarginCalled { account: AccountId, shortfall: Money },
+    /// The day's profit or loss on a margined position was paid out in cash.
+    PositionSettled { account: AccountId, symbol: String, price: Price },
+    /// The instrument ended, and the position was paid out at its final price.
+    PositionExpired { account: AccountId, symbol: String, price: Price },
+    CouponPaid { account: AccountId, symbol: String, amount: Money },
+
+    RepoOpened { repo: Repo },
+    /// `cash` is the change in the account's cash, and `interest` the part of it that is interest.
+    RepoClosed { account: AccountId, repo: RepoId, cash: Money, interest: Money },
+}
+
+impl Event {
+    pub fn order(&self) -> Option<OrderId> {
+        match self {
+            Event::OrderAccepted { order, .. }
+            | Event::OrderRejected { order, .. }
+            | Event::OrderAmended { order, .. }
+            | Event::OrderTriggered { order, .. }
+            | Event::OrderFilled { order, .. }
+            | Event::OrderCanceled { order, .. }
+            | Event::OrderExpired { order, .. } => Some(*order),
+            _ => None,
+        }
+    }
+
+    /// The account, for events about an account but not about one of its orders.
+    pub fn account(&self) -> Option<AccountId> {
+        match self {
+            Event::AccountOpened { account, .. }
+            | Event::TradingHalted { account, .. }
+            | Event::TradingResumed { account }
+            | Event::MarginCalled { account, .. }
+            | Event::PositionSettled { account, .. }
+            | Event::PositionExpired { account, .. }
+            | Event::CouponPaid { account, .. }
+            | Event::RepoClosed { account, .. } => Some(*account),
+            Event::RepoOpened { repo } => Some(repo.account),
+            _ => None,
+        }
+    }
+}
+
+/// An event with its place in the journal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recorded {
+    pub seq: u64,
+    /// Milliseconds since the Unix epoch.
+    pub at: u64,
+    pub event: Event,
+}

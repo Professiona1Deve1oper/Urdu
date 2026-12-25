@@ -2,11 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Price, Qty, Side};
 
-/// The best prices in the market, and how many shares can be traded at each.
+/// The best prices in the market, and how many units can be traded at each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Quote {
     pub symbol: String,
-    pub name: String,
     pub bid: Price,
     pub ask: Price,
     pub bid_size: Qty,
@@ -29,10 +28,41 @@ impl Quote {
         }
     }
 
+    /// Midway between the bid and the ask. It can fall between two ticks.
+    pub fn mid(&self) -> Price {
+        Price::from_micros((self.bid.micros() + self.ask.micros()) / 2)
+    }
+
+    /// The price a position could be closed at.
+    pub fn closing_price(&self, qty: i64) -> Price {
+        if qty < 0 { self.ask } else { self.bid }
+    }
+
     pub(super) fn take(&mut self, side: Side, qty: Qty) {
         match side {
             Side::Buy => self.ask_size -= qty,
             Side::Sell => self.bid_size -= qty,
         }
     }
+}
+
+/// Interest rates in percent a year. They are market data, like quotes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rates {
+    /// The yield curve: the rate for lending until each point in time.
+    pub curve: Vec<CurvePoint>,
+    /// The middle repo rate for each term.
+    pub repo: Vec<RepoRate>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CurvePoint {
+    pub years: f64,
+    pub rate: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RepoRate {
+    pub days: u32,
+    pub rate: f64,
 }

@@ -20,3 +20,7 @@ tower = { version = "0.5.3", features = ["util"] }
 [lints.clippy]
 # Cents are written as 187_40, so the dollars and cents can be read at a glance.
 inconsistent_digit_grouping = "allow"
+
+# The tests simulate a lot of trading, which is slow without any optimization.
+[profile.test]
+opt-level = 1

@@ -2,13 +2,21 @@
 
 use thiserror::Error;
 
-use super::{Account, Money, Order, Price, Pricing, Qty, Quote, Side, order::is_past_stop};
+use super::{
+    Account, Instrument, Money, Order, Price, Pricing, Product, Qty, Quote, Side,
+    order::is_past_stop,
+};
+
+/// Options are cheap and move a lot, so their limit prices get more room.
+const OPTION_BAND_BPS: u32 = 5_000;
+/// However low the price is, a limit can always be this many ticks past the market.
+const FREE_TICKS: i64 = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum Rejection {
     #[error("trading is halted on this account: {0}")]
     Halted(String),
-    #[error("quantity {qty} is over the order limit of {limit} shares")]
+    #[error("quantity {qty} is over the order limit of {limit}")]
     OrderQty { qty: Qty, limit: Qty },
     #[error("order value {value} is over the limit of {limit}")]
     OrderValue { value: Money, limit: Money },
@@ -16,32 +24,39 @@ pub enum Rejection {
     PriceBand { price: Price, basis: &'static str, reference: Price },
     #[error("the market price of {market} is already past the stop price of {stop}")]
     StopPassed { stop: Price, market: Price },
-    #[error("this could take the position to {position} shares, over the limit of {limit}")]
-    PositionLimit { position: Qty, limit: Qty },
-    #[error("not enough cash: this needs {needed} and {available} is available")]
-    Cash { needed: Money, available: Money },
-    #[error("not enough shares: this sells {qty} and {available} are available")]
-    Shares { qty: Qty, available: Qty },
+    #[error("this could take the position to {position}, over the limit of {limit}")]
+    PositionLimit { position: i64, limit: Qty },
+    #[error("not enough funds: this needs {needed} and {available} is available")]
+    Funds { needed: Money, available: Money },
+    #[error("not enough to sell: this sells {qty} and {available} are available")]
+    Holding { qty: Qty, available: i64 },
+    #[error("borrowing is limited to 3 times what the account is worth, {limit}")]
+    Leverage { limit: Money },
 }
 
-/// What the account's other open orders have already claimed.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Reserved {
-    pub cash: Money,
-    /// Shares of this order's symbol in open buys and in open sells.
+/// What the account has, not counting the order being checked.
+pub(super) struct Standing<'a> {
+    pub account: &'a Account,
+    pub instrument: &'a Instrument,
+    pub quote: &'a Quote,
+    /// Units of this instrument in open buys and in open sells.
     pub buying: Qty,
     pub selling: Qty,
+    /// Bonds that back a repo.
+    pub pledged: Qty,
+    /// Free money before this order, and what would be left if it filled at its worst price.
+    pub funds: Money,
+    pub funds_after: Money,
 }
 
 /// Checks `order` as if it had the given quantity and pricing, so amendments use the same rules.
 pub(super) fn check(
-    account: &Account,
-    reserved: Reserved,
-    quote: &Quote,
+    standing: &Standing,
     order: &Order,
     qty: Qty,
     pricing: Pricing,
 ) -> Result<(), Rejection> {
+    let Standing { account, instrument, quote, .. } = standing;
     let limits = &account.limits;
     let side = order.request.side;
     let market = quote.price_for(side);
@@ -59,15 +74,19 @@ pub(super) fn check(
         return Err(Rejection::OrderQty { qty, limit: limits.max_order_qty });
     }
     // A sell limit below the bid still trades at the bid, so value it at the better price.
-    let value = match side {
+    let value_price = match side {
         Side::Buy => price,
         Side::Sell => price.max(market),
-    }
-    .notional(qty);
+    };
+    let value = instrument.value(value_price, qty as i64);
     if value > limits.max_order_value {
         return Err(Rejection::OrderValue { value, limit: limits.max_order_value });
     }
-    if is_outside_band(side, price, reference, limits.price_band_bps) {
+    let band = match instrument.product {
+        Product::Option { .. } => limits.price_band_bps.max(OPTION_BAND_BPS),
+        _ => limits.price_band_bps,
+    };
+    if is_outside_band(side, price, reference, instrument.tick, band) {
         return Err(Rejection::PriceBand { price, basis, reference });
     }
     // It would trade at once, which is not what anyone placing a stop order expects.
@@ -76,36 +95,36 @@ pub(super) fn check(
     }
 
     let open_qty = qty - order.filled;
-    let held = account.position_qty(&order.request.symbol);
-    match side {
-        Side::Buy => {
-            let position = held + reserved.buying + open_qty;
-            if position > limits.max_position {
-                return Err(Rejection::PositionLimit { position, limit: limits.max_position });
-            }
-            let needed = order.cash_needed(qty, price, limits.fee_bps);
-            let available = account.cash - reserved.cash;
-            if needed > available {
-                return Err(Rejection::Cash { needed, available });
-            }
+    let held = account.position_qty(&instrument.symbol);
+    // Bonds would have to be borrowed before selling them short, which is not supported.
+    let is_bond = matches!(instrument.product, Product::Bond { .. });
+    if side == Side::Sell && (is_bond || !limits.short_selling) {
+        let available = held - (standing.selling + standing.pledged) as i64;
+        if open_qty as i64 > available {
+            return Err(Rejection::Holding { qty: open_qty, available: available.max(0) });
         }
-        Side::Sell => {
-            let available = held - reserved.selling;
-            if open_qty > available {
-                return Err(Rejection::Shares { qty: open_qty, available });
-            }
-        }
+    }
+    let position = match side {
+        Side::Buy => held + (standing.buying + open_qty) as i64,
+        Side::Sell => held - (standing.selling + open_qty) as i64,
+    };
+    // An order that only reduces a position is always fine.
+    let grows = position.abs() > held.abs() || position.signum() == -held.signum();
+    if grows && position.unsigned_abs() > limits.max_position {
+        return Err(Rejection::PositionLimit { position, limit: limits.max_position });
+    }
+    // The same goes for money: an order that frees some is fine even if there is too little.
+    let (available, after) = (standing.funds, standing.funds_after);
+    if after < Money::ZERO && after < available {
+        return Err(Rejection::Funds { needed: available - after, available });
     }
     Ok(())
 }
 
 /// Only the dangerous direction counts: paying far too much, or selling far too cheaply.
 /// A buy far below the market is harmless, it just waits.
-fn is_outside_band(side: Side, price: Price, market: Price, band_bps: u32) -> bool {
-    let (price, market) = (i128::from(price.cents()), i128::from(market.cents()));
-    let band = i128::from(band_bps);
-    match side {
-        Side::Buy => price * 10_000 > market * (10_000 + band),
-        Side::Sell => price * 10_000 < market * (10_000 - band),
-    }
+fn is_outside_band(side: Side, price: Price, reference: Price, tick: Price, band_bps: u32) -> bool {
+    let past = (price.micros() - reference.micros()) * side.sign();
+    let band = (i128::from(reference.micros()) * i128::from(band_bps) / 10_000) as i64;
+    past > band.max(FREE_TICKS * tick.micros())
 }

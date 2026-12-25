@@ -30,13 +30,27 @@ struct Desk {
     placed: u32,
 }
 
-/// An account with 10,000.00, no fees, and NOVA at 99.00 / 100.00 with 100 shares each side.
+/// An account with 10,000.00, no short selling, no fees, and NOVA at 99.00 / 100.00 with 100 shares each side.
 fn desk() -> Desk {
-    desk_with(Limits { fee_bps: 0, ..Limits::default() })
+    desk_with(cash_only(), 0)
 }
 
-fn desk_with(limits: Limits) -> Desk {
+fn cash_only() -> Limits {
+    Limits { short_selling: false, ..Limits::default() }
+}
+
+fn desk_with(limits: Limits, fee_bps: u32) -> Desk {
     let mut engine = Engine::default();
+    engine.start(Date::new(2027, 1, 4)).unwrap();
+    let nova = Instrument {
+        symbol: SYMBOL.into(),
+        name: "Nova Energy".into(),
+        tick: Price::from_cents(1),
+        multiplier: 1,
+        fee: Fee::Bps(fee_bps),
+        product: Product::Stock,
+    };
+    engine.list(nova).unwrap();
     let account = engine.open_account("Test", money("10000"), limits).unwrap();
     let mut desk = Desk { engine, account, placed: 0 };
     desk.quote("99.00", "100.00", 100);
@@ -48,7 +62,6 @@ impl Desk {
         self.engine
             .update_quote(Quote {
                 symbol: SYMBOL.into(),
-                name: "Nova Energy".into(),
                 bid: price(bid),
                 ask: price(ask),
                 bid_size: size,
@@ -180,11 +193,11 @@ fn the_best_price_trades_first_then_the_oldest_order() {
 }
 
 #[test]
-fn closing_the_session_expires_day_orders_only() {
+fn ending_the_day_expires_day_orders_only() {
     let mut desk = desk();
     let day = desk.limit(Buy, 1, "95.00", Day);
     let gtc = desk.limit(Buy, 1, "95.00", Gtc);
-    assert_eq!(desk.engine.close_session(), 1);
+    assert_eq!(desk.engine.end_day(), Date::new(2027, 1, 5));
     assert_eq!(desk.order(day).status, Status::Expired);
     assert_eq!(desk.order(gtc).status, Status::New);
 }
@@ -274,7 +287,7 @@ fn shares_in_a_stop_order_cannot_be_sold_twice() {
     desk.market(Buy, 10);
     desk.stop(Sell, 10, "90.00", None);
     let second = desk.market(Sell, 1);
-    desk.assert_rejected(second, "not enough shares");
+    desk.assert_rejected(second, "not enough to sell");
 }
 
 // ---- Cancel and amend ----
@@ -305,7 +318,7 @@ fn a_refused_amendment_leaves_the_order_unchanged() {
     let id = desk.limit(Buy, 100, "90.00", Gtc);
     let before = desk.order(id).clone();
     let result = desk.engine.amend(id, qty(112));
-    assert!(matches!(result, Err(Error::Rejected(Rejection::Cash { .. }))), "{result:?}");
+    assert!(matches!(result, Err(Error::Rejected(Rejection::Funds { .. }))), "{result:?}");
     assert_eq!(*desk.order(id), before);
     // The order's own reservation does not count against it.
     desk.engine.amend(id, qty(111)).unwrap();
@@ -341,18 +354,18 @@ fn open_orders_cannot_spend_the_same_cash_twice() {
     let mut desk = desk();
     desk.limit(Buy, 60, "90.00", Gtc);
     let second = desk.limit(Buy, 60, "90.00", Gtc);
-    desk.assert_rejected(second, "not enough cash");
+    desk.assert_rejected(second, "not enough funds");
 }
 
 #[test]
 fn only_shares_that_are_held_and_free_can_be_sold() {
     let mut desk = desk();
     let short = desk.market(Sell, 1);
-    desk.assert_rejected(short, "not enough shares");
+    desk.assert_rejected(short, "not enough to sell");
     desk.market(Buy, 10);
     desk.limit(Sell, 6, "110.00", Gtc);
     let second = desk.limit(Sell, 5, "110.00", Gtc);
-    desk.assert_rejected(second, "not enough shares");
+    desk.assert_rejected(second, "not enough to sell");
 }
 
 #[test]
@@ -370,20 +383,20 @@ fn prices_far_past_the_market_are_refused_but_patient_ones_are_not() {
 
 #[test]
 fn size_limits_apply() {
-    let mut desk = desk_with(Limits {
+    let limits = Limits {
         max_order_qty: 50,
         max_order_value: money("3000"),
         max_position: 40,
-        fee_bps: 0,
-        ..Limits::default()
-    });
+        ..cash_only()
+    };
+    let mut desk = desk_with(limits, 0);
     let too_many = desk.market(Buy, 51);
     desk.assert_rejected(too_many, "order limit of 50");
     let too_big = desk.market(Buy, 31);
     desk.assert_rejected(too_big, "order value 3100.00");
     desk.limit(Buy, 30, "90.00", Gtc);
     let position = desk.market(Buy, 11);
-    desk.assert_rejected(position, "position to 41 shares");
+    desk.assert_rejected(position, "position to 41, over");
 }
 
 #[test]
@@ -451,14 +464,14 @@ fn profit_uses_the_average_cost() {
 
 #[test]
 fn filling_in_parts_costs_the_same_fee_as_filling_at_once() {
-    let mut desk = desk_with(Limits::default());
+    let mut desk = desk_with(cash_only(), 5);
     desk.quote("9.00", "10.00", 1);
     let id = desk.limit(Buy, 7, "10.00", Gtc);
     for _ in 0..6 {
         desk.quote("9.00", "10.00", 1);
     }
     assert_eq!(desk.order(id).status, Status::Filled);
-    assert_eq!(desk.order(id).fees, money("70").fee(5));
+    assert_eq!(desk.order(id).fees, money("70").bps(5));
     assert_eq!(desk.summary().account.cash, money("9929.96"));
 }
 
@@ -467,7 +480,7 @@ fn filling_in_parts_costs_the_same_fee_as_filling_at_once() {
 fn the_books_always_balance() {
     for seed in 0..20 {
         let mut random = fastrand::Rng::with_seed(seed);
-        let mut desk = desk_with(Limits { fee_bps: 37, ..Limits::default() });
+        let mut desk = desk_with(cash_only(), 37);
         let mut journal = desk.engine.take_unsaved();
         let mut mid = 100_00;
         let (mut fills, mut triggered) = (0, 0);
@@ -478,8 +491,8 @@ fn the_books_always_balance() {
                     let side = if random.bool() { Buy } else { Sell };
                     let at = Price::from_cents(mid + random.i64(-300..=300));
                     let further = match side {
-                        Buy => Price::from_cents(at.cents() + 40),
-                        Sell => Price::from_cents(at.cents() - 40),
+                        Buy => Price::from_micros(at.micros() + 400_000),
+                        Sell => Price::from_micros(at.micros() - 400_000),
                     };
                     let (pricing, tif) = match random.u32(0..8) {
                         0 => (Pricing::Market, Ioc),
@@ -508,7 +521,7 @@ fn the_books_always_balance() {
                     );
                 }
                 6 if step % 50 == 0 => {
-                    desk.engine.close_session();
+                    desk.engine.end_day();
                 }
                 _ => {
                     mid = (mid + random.i64(-150..=150)).clamp(20_00, 300_00);
@@ -531,8 +544,8 @@ fn the_books_always_balance() {
                 .filter(|o| o.status.is_open() && o.request.side == Sell)
                 .map(Order::remaining)
                 .sum();
-            let held: Qty = summary.positions.iter().map(|p| p.qty).sum();
-            assert!(open_sells <= held);
+            let held: i64 = summary.positions.iter().map(|p| p.qty).sum();
+            assert!(open_sells as i64 <= held);
         }
         for order in desk.engine.orders(desk.account) {
             assert!(order.filled <= order.qty);

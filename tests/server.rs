@@ -30,7 +30,7 @@ fn start(path: &Path) -> Router {
 async fn start_new(path: &Path) -> Router {
     let desk = Desk::start(Journal::open(path).unwrap()).unwrap();
     desk.call(|engine| {
-        market::list_companies(engine);
+        market::list_products(engine).unwrap();
         engine.open_account("Test", Money::from_cents(100_000_00), Limits::default()).unwrap();
     })
     .await
@@ -97,7 +97,7 @@ async fn errors_have_a_fitting_status_and_a_message() {
     number["limit_price"] = json!(150.1);
     let cases = [
         ("POST", "/api/orders", limit_order("a", 2, "150.00"), 409),
-        ("POST", "/api/orders", limit_order("b", 1, "150.001"), 422),
+        ("POST", "/api/orders", limit_order("b", 1, "150.001"), 400),
         ("POST", "/api/orders", number, 422),
         ("POST", "/api/orders", limit_order("b", 0, "150.00"), 400),
         ("PATCH", "/api/orders/1", json!({ "qty": 9_000 }), 422),
@@ -134,7 +134,7 @@ async fn a_chart_shows_prices_trades_and_open_orders() {
     let history = SharedHistory::default();
     let recorder = history.clone();
     desk.call(move |engine| {
-        market::list_companies(engine);
+        market::list_products(engine).unwrap();
         engine.open_account("Test", Money::from_cents(100_000_00), Limits::default()).unwrap();
         for _ in 0..1_000 {
             market::tick(engine);
@@ -170,7 +170,7 @@ async fn other_websites_cannot_send_orders() {
     for (origin, expected) in
         [("http://evil.example", 403), ("null", 403), ("http://localhost:8080", 200)]
     {
-        let request = Request::post("/api/session/close")
+        let request = Request::post("/api/day/end")
             .header("host", "localhost:8080")
             .header("origin", origin)
             .body(Body::empty())
@@ -184,7 +184,7 @@ async fn other_websites_cannot_send_orders() {
 async fn everything_survives_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("urdu.db");
-    let paths = ["/api/accounts/1", "/api/orders?account=1", "/api/orders/2", "/api/quotes"];
+    let paths = ["/api/accounts/1", "/api/orders?account=1", "/api/orders/2", "/api/market"];
 
     let mut before = Vec::new();
     {
@@ -238,4 +238,49 @@ async fn orders_sent_at_the_same_time_cannot_overspend() {
     assert_eq!(all.as_array().unwrap().len(), 50);
     let open = get(&app, "/api/orders?account=1&open=true").await;
     assert_eq!(open.as_array().unwrap().len(), 13);
+}
+
+#[tokio::test]
+async fn repos_risk_and_the_calendar_work_over_http() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let market = get(&app, "/api/market").await;
+    assert_eq!(market["date"], "2027-01-04");
+    assert_eq!(market["rates"]["curve"].as_array().unwrap().len(), 6);
+    let find = |symbol: &str| {
+        let list = market["instruments"].as_array().unwrap();
+        list.iter().find(|instrument| instrument["symbol"] == symbol).unwrap().clone()
+    };
+    assert!(find("GOV-JAN37")["bond"]["yield_to_maturity"].as_f64().unwrap() > 3.0);
+    assert!(find("NOVA-15JAN27-185C")["greeks"]["delta"].as_f64().unwrap() > 0.4);
+
+    let bonds = json!({
+        "account": 1, "client_order_id": "b", "symbol": "GOV-JAN37", "side": "buy",
+        "type": "market", "qty": 20
+    });
+    send(&app, "POST", "/api/orders", bonds).await;
+    let repo = json!({
+        "account": 1, "direction": "borrow", "symbol": "GOV-JAN37", "qty": 20, "days": 1
+    });
+    let (status, answer) = send(&app, "POST", "/api/repos", repo.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let (status, _) = send(&app, "POST", "/api/repos", repo).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(get(&app, "/api/repos?account=1").await[0]["interest"], "0.00");
+
+    let risk = get(&app, "/api/accounts/1/risk").await;
+    assert!(risk["sensitivities"][1]["profit"].as_f64().unwrap() < 0.0, "{risk}");
+    let higher = json!({ "rates": 100.0 });
+    let (_, answer) = send(&app, "POST", "/api/accounts/1/scenario", higher.clone()).await;
+    assert!(answer["profit"].as_f64().unwrap() < -1_000.0, "{answer}");
+    let (status, _) = send(&app, "POST", "/api/market/shock", json!({ "stocks": -99.0 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(&app, "POST", "/api/market/shock", higher).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, day) = send(&app, "POST", "/api/day/end", Value::Null).await;
+    assert_eq!(day["date"], "2027-01-05");
+    assert_eq!(get(&app, "/api/repos?account=1").await, json!([]));
+    let activity = get(&app, "/api/accounts/1/activity").await;
+    assert_eq!(activity[0]["event"]["type"], "repo_closed");
 }

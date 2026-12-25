@@ -1,16 +1,28 @@
 mod account;
+mod date;
 mod engine;
+mod event;
+mod instrument;
+mod margin;
 mod money;
 mod order;
 mod quote;
+mod repo;
 mod risk;
+mod settlement;
+mod summary;
 
 pub use account::{Account, Limits, Position};
-pub use engine::{AccountSummary, Amendment, Engine, Error, Event, PositionSummary, Recorded};
+pub use date::Date;
+pub use engine::{Amendment, Engine, Error};
+pub use event::{Event, Recorded};
+pub use instrument::{BOND_FACE, BOND_MULTIPLIER, Fee, Instrument, OptionKind, Product};
 pub use money::{Money, Price};
 pub use order::{Order, OrderId, OrderRequest, Pricing, Side, Status, TimeInForce};
-pub use quote::Quote;
+pub use quote::{CurvePoint, Quote, Rates, RepoRate};
+pub use repo::{Direction, Repo, RepoId};
 pub use risk::Rejection;
+pub use summary::{AccountSummary, PositionSummary};
 
 pub type AccountId = u64;
 pub type Qty = u64;

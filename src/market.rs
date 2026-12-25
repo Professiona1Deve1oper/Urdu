@@ -1,27 +1,526 @@
-//! A simulated market. The companies are made up, and prices wander at random.
+//! A simulated market. The companies are made up, and prices and interest rates wander at random.
+//!
+//! Stocks, currencies, oil and the yield curve move by themselves. Everything else is priced from
+//! them, so that bonds fall when rates rise and options follow their stocks.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     bot::SharedBot,
     desk::{Desk, Stopped},
-    domain::{Engine, Price, Quote},
+    domain::{
+        BOND_MULTIPLIER, CurvePoint, Date, Engine, Error, Fee, Instrument, Money, OptionKind,
+        Price, Product, Quote, Rates, RepoRate,
+    },
+    pricing::{self, Greeks},
 };
 
-const LISTINGS: [(&str, &str, i64); 6] = [
-    ("ATLS", "Atlas Freight", 84_20),
-    ("HELX", "Helix Bio", 41_75),
-    ("NOVA", "Nova Energy", 187_40),
-    ("ORBT", "Orbit Networks", 312_10),
-    ("QNTM", "Quantum Foundry", 128_55),
-    ("VRDE", "Verde Foods", 23_60),
+/// The first trading day.
+pub const START: (i32, u32, u32) = (2027, 1, 4);
+
+/// Symbol, name, starting price and yearly volatility.
+const STOCKS: [(&str, &str, f64, f64); 6] = [
+    ("ATLS", "Atlas Freight", 84.20, 0.28),
+    ("HELX", "Helix Bio", 41.75, 0.48),
+    ("NOVA", "Nova Energy", 187.40, 0.32),
+    ("ORBT", "Orbit Networks", 312.10, 0.36),
+    ("QNTM", "Quantum Foundry", 128.55, 0.44),
+    ("VRDE", "Verde Foods", 23.60, 0.24),
 ];
+/// The stocks that have options, with the distance between strike prices.
+const OPTIONS: [(&str, i64); 2] = [("NOVA", 5), ("QNTM", 5)];
+const CURRENCIES: [(&str, &str, &str, f64); 3] = [
+    ("EURUSD", "Euro / US dollar", "EUR", 1.0850),
+    ("GBPUSD", "British pound / US dollar", "GBP", 1.2700),
+    ("AUDUSD", "Australian dollar / US dollar", "AUD", 0.6550),
+];
+/// Symbol prefix, issuer, years to maturity, coupon and haircut in basis points, and the extra
+/// yearly interest in percent for the risk that the issuer does not pay.
+const BONDS: [(&str, &str, i32, u32, u32, f64); 6] = [
+    ("GOV", "Government", 2, 375, 200, 0.0),
+    ("GOV", "Government", 5, 400, 200, 0.0),
+    ("GOV", "Government", 10, 425, 300, 0.0),
+    ("GOV", "Government", 30, 450, 500, 0.0),
+    ("ATLS", "Atlas Freight", 5, 575, 800, 1.7),
+    ("VRDE", "Verde Foods", 7, 725, 1_200, 3.1),
+];
+const FIRST_CURVE: [(f64, f64); 6] =
+    [(0.25, 4.30), (1.0, 4.10), (2.0, 3.90), (5.0, 3.95), (10.0, 4.20), (30.0, 4.50)];
+const LOWEST_RATE: f64 = 0.05;
+const HIGHEST_RATE: f64 = 15.0;
+const REPO_TERMS: [u32; 3] = [1, 7, 30];
+
+const INDEX: &str = "INDEX";
+const OIL: &str = "OIL";
+const NOTE: &str = "NOTE";
+const FIRST_OIL: f64 = 72.0;
+/// The index is the sum of the stock prices times this.
+const INDEX_SCALE: f64 = 5.0;
+/// Yearly dividends on the index and storage costs of oil, in percent.
+const DIVIDENDS: f64 = 1.5;
+const STORAGE: f64 = 2.0;
+/// The bond that note futures are based on pays 6% a year for 10 years.
+const NOTE_COUPON: f64 = 6.0;
+
+// ---- Theoretical prices ----
+
+/// The market at one moment: everything that prices are worked out from.
+#[derive(Clone, Debug)]
+pub struct View {
+    pub date: Date,
+    pub curve: Vec<CurvePoint>,
+    /// Prices of stocks, currencies and oil.
+    spots: BTreeMap<String, f64>,
+    /// Added to the volatility of every option.
+    extra_volatility: f64,
+}
+
+/// A sudden change in the market. Moves are in percent and rates in basis points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Shock {
+    pub stocks: f64,
+    pub currencies: f64,
+    pub oil: f64,
+    pub rates: f64,
+    /// In percentage points.
+    pub volatility: f64,
+    pub days: i32,
+}
+
+impl Shock {
+    pub fn is_reasonable(&self) -> bool {
+        let moves = [self.stocks, self.currencies, self.oil];
+        moves.iter().all(|percent| (-90.0..=200.0).contains(percent))
+            && self.rates.abs() <= 1_000.0
+            && self.volatility.abs() <= 100.0
+            && (0..=365).contains(&self.days)
+    }
+}
+
+/// What the models say about an instrument, per unit of price.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Theory {
+    pub price: f64,
+    pub greeks: Option<Greeks>,
+    /// In percent a year.
+    pub volatility: Option<f64>,
+    pub bond: Option<BondFigures>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct BondFigures {
+    /// In percent a year.
+    pub yield_to_maturity: f64,
+    /// Roughly how many percent the price falls if rates rise by one percentage point.
+    pub duration: f64,
+    /// Dollars lost on one bond if rates rise by one basis point.
+    pub dv01: f64,
+}
+
+impl View {
+    pub fn of(engine: &Engine) -> View {
+        let (date, curve) = (engine.date(), engine.rates().curve.clone());
+        let mut spots = BTreeMap::new();
+        for (instrument, quote) in engine.market() {
+            let mid = quote.mid().as_f64();
+            match &instrument.product {
+                Product::Stock | Product::Fx { .. } => {
+                    spots.insert(instrument.symbol.clone(), mid);
+                }
+                Product::Future { underlying, expiry, .. } if underlying == OIL => {
+                    let spot = mid / carry(&curve, date, *expiry, -STORAGE);
+                    spots.entry(OIL.to_owned()).or_insert(spot);
+                }
+                _ => {}
+            }
+        }
+        View { date, curve, spots, extra_volatility: 0.0 }
+    }
+
+    pub fn shocked(&self, shock: &Shock) -> View {
+        let mut view = self.clone();
+        for (symbol, spot) in &mut view.spots {
+            let percent = match symbol.as_str() {
+                OIL => shock.oil,
+                symbol if is_currency(symbol) => shock.currencies,
+                _ => shock.stocks,
+            };
+            *spot *= 1.0 + percent / 100.0;
+        }
+        for point in &mut view.curve {
+            point.rate += shock.rates / 100.0;
+        }
+        view.extra_volatility += shock.volatility / 100.0;
+        view.date = view.date.add_days(shock.days);
+        view
+    }
+
+    fn spot(&self, symbol: &str) -> f64 {
+        self.spots.get(symbol).copied().unwrap_or(0.0)
+    }
+
+    pub fn index(&self) -> f64 {
+        STOCKS.iter().map(|(symbol, ..)| self.spot(symbol)).sum::<f64>() * INDEX_SCALE
+    }
+
+    /// The price without built-up interest, which is how bonds are quoted.
+    pub fn theory(&self, instrument: &Instrument) -> Theory {
+        match &instrument.product {
+            Product::Stock | Product::Fx { .. } => {
+                Theory { price: self.spot(&instrument.symbol), ..Theory::default() }
+            }
+            Product::Future { underlying, expiry, .. } => {
+                let price = match underlying.as_str() {
+                    INDEX => self.index() * carry(&self.curve, self.date, *expiry, DIVIDENDS),
+                    OIL => self.spot(OIL) * carry(&self.curve, self.date, *expiry, -STORAGE),
+                    _ => self.note(),
+                };
+                Theory { price, ..Theory::default() }
+            }
+            Product::Option { underlying, kind, strike, expiry } => {
+                let (spot, strike) = (self.spot(underlying), strike.as_f64());
+                let years = self.date.years_until(*expiry).max(0.0);
+                let volatility =
+                    (volatility(underlying, spot, strike) + self.extra_volatility).max(0.01);
+                let rate = pricing::rate_at(&self.curve, years) / 100.0;
+                let greeks = pricing::black_scholes(*kind, spot, strike, years, rate, volatility);
+                Theory {
+                    price: greeks.price,
+                    greeks: Some(greeks),
+                    volatility: Some(volatility * 100.0),
+                    bond: None,
+                }
+            }
+            Product::Bond { .. } => {
+                let payments = pricing::payments(instrument, self.date);
+                let spread = credit_spread(&instrument.symbol);
+                let full = pricing::present_value(&payments, &self.curve, spread);
+                let higher = pricing::present_value(&payments, &self.curve, spread + 0.01);
+                let accrued = instrument.accrued(self.date).cents() as f64 / 1_000.0;
+                let bond = BondFigures {
+                    yield_to_maturity: pricing::yield_to_maturity(&payments, full),
+                    duration: (full - higher) / full * 10_000.0,
+                    dv01: (full - higher) * instrument.multiplier as f64,
+                };
+                Theory { price: full - accrued, bond: Some(bond), ..Theory::default() }
+            }
+        }
+    }
+
+    fn note(&self) -> f64 {
+        let payments: Vec<(f64, f64)> = (1..=20)
+            .map(|half| (f64::from(half) / 2.0, NOTE_COUPON / 2.0))
+            .chain([(10.0, 100.0)])
+            .collect();
+        pricing::present_value(&payments, &self.curve, 0.0)
+    }
+}
+
+/// How a price grows until a later date: with interest, less what holding it pays.
+fn carry(curve: &[CurvePoint], date: Date, until: Date, pays: f64) -> f64 {
+    let years = date.years_until(until).max(0.0);
+    ((pricing::rate_at(curve, years) - pays) / 100.0 * years).exp()
+}
+
+fn is_currency(symbol: &str) -> bool {
+    CURRENCIES.iter().any(|currency| currency.0 == symbol)
+}
+
+fn credit_spread(symbol: &str) -> f64 {
+    let issuer = symbol.split('-').next();
+    BONDS.iter().find(|bond| Some(bond.0) == issuer).map_or(0.0, |bond| bond.5)
+}
+
+/// Options that pay out when the stock falls cost more, because buyers fear crashes.
+fn volatility(underlying: &str, spot: f64, strike: f64) -> f64 {
+    let usual = STOCKS.iter().find(|stock| stock.0 == underlying).map_or(0.3, |stock| stock.3);
+    if spot <= 0.0 { usual } else { usual * (1.0 - 0.6 * (strike / spot).ln()).clamp(0.5, 2.0) }
+}
+
+// ---- Listings ----
+
+/// Opens the market on the first day, and lists whatever should trade today but does not yet.
+pub fn list_products(engine: &mut Engine) -> Result<(), Error> {
+    let start = Date::new(START.0, START.1, START.2);
+    if engine.date() == Date::default() {
+        engine.start(start)?;
+    }
+    if engine.rates().curve.is_empty() {
+        let curve = FIRST_CURVE.iter().map(|&(years, rate)| CurvePoint { years, rate }).collect();
+        engine.update_rates(with_repo_rates(curve));
+    }
+    let cent = Price::from_cents(1);
+
+    for (symbol, name, price, _) in STOCKS {
+        let stock = Instrument {
+            symbol: symbol.into(),
+            name: name.into(),
+            tick: cent,
+            multiplier: 1,
+            fee: Fee::Bps(5),
+            product: Product::Stock,
+        };
+        list(engine, stock, Some(price))?;
+    }
+    for (symbol, name, base, price) in CURRENCIES {
+        let pair = Instrument {
+            symbol: symbol.into(),
+            name: name.into(),
+            tick: Price::from_micros(10),
+            multiplier: 1_000,
+            fee: Fee::PerUnit(Money::from_cents(3)),
+            product: Product::Fx { base: base.into(), margin_bps: 500 },
+        };
+        list(engine, pair, Some(price))?;
+    }
+    for (issuer, name, years, coupon_bps, haircut_bps, _) in BONDS {
+        let maturity = start.add_months(12 * years).business_day();
+        let percent = f64::from(coupon_bps) / 100.0;
+        let bond = Instrument {
+            symbol: format!("{issuer}-{}", maturity.month_code()),
+            name: format!("{name} {percent}% {}", maturity.parts().0),
+            tick: cent,
+            multiplier: BOND_MULTIPLIER,
+            fee: Fee::Bps(if issuer == "GOV" { 0 } else { 5 }),
+            product: Product::Bond { coupon_bps, maturity, haircut_bps },
+        };
+        if engine.date() < maturity {
+            list(engine, bond, None)?;
+        }
+    }
+
+    let quarterly = expiries(engine.date(), 3);
+    let monthly = expiries(engine.date(), 1);
+    for expiry in &quarterly {
+        let quarter_point = Price::from_cents(25);
+        future(engine, INDEX, "Stock index", *expiry, quarter_point, 10, 800)?;
+        future(engine, NOTE, "10-year government note", *expiry, cent, 1_000, 250)?;
+    }
+    for expiry in &monthly {
+        future(engine, OIL, "Crude oil, 1,000 barrels", *expiry, cent, 1_000, 1_000)?;
+    }
+    for (underlying, step) in OPTIONS {
+        for expiry in &monthly {
+            list_options(engine, underlying, step, *expiry)?;
+        }
+    }
+    Ok(())
+}
+
+fn list(engine: &mut Engine, instrument: Instrument, spot: Option<f64>) -> Result<(), Error> {
+    if engine.instrument(&instrument.symbol).is_none() {
+        engine.list(instrument.clone())?;
+    }
+    if engine.is_listed(&instrument.symbol) && engine.quote(&instrument.symbol).is_none() {
+        let price = spot.unwrap_or_else(|| View::of(engine).theory(&instrument).price);
+        engine.update_quote(quote_around(&instrument, price))?;
+    }
+    Ok(())
+}
+
+fn future(
+    engine: &mut Engine,
+    underlying: &str,
+    name: &str,
+    expiry: Date,
+    tick: Price,
+    multiplier: u64,
+    margin_bps: u32,
+) -> Result<(), Error> {
+    let future = Instrument {
+        symbol: format!("{underlying}-{}", expiry.month_code()),
+        name: format!("{name}, {}", expiry.month_code()),
+        tick,
+        multiplier,
+        fee: Fee::PerUnit(Money::from_cents(1_50)),
+        product: Product::Future { underlying: underlying.into(), expiry, margin_bps },
+    };
+    let view = View::of(engine);
+    let is_first_oil = underlying == OIL && !view.spots.contains_key(OIL);
+    let price = is_first_oil.then(|| FIRST_OIL * carry(&view.curve, view.date, expiry, -STORAGE));
+    list(engine, future, price)
+}
+
+/// Lists 7 strikes around the stock price, once for each expiry.
+fn list_options(
+    engine: &mut Engine,
+    underlying: &str,
+    step: i64,
+    expiry: Date,
+) -> Result<(), Error> {
+    let exists = engine.market().any(|(instrument, _)| {
+        instrument.underlying() == Some(underlying) && instrument.expiry() == Some(expiry)
+    });
+    if exists {
+        return Ok(());
+    }
+    let spot = View::of(engine).spot(underlying);
+    let middle = (spot / step as f64).round() as i64;
+    for strike in (middle - 3..=middle + 3).map(|n| n * step).filter(|&strike| strike > 0) {
+        for (kind, letter, name) in [(OptionKind::Call, 'C', "call"), (OptionKind::Put, 'P', "put")]
+        {
+            let option = Instrument {
+                symbol: format!("{underlying}-{}-{strike}{letter}", expiry.day_code()),
+                name: format!("{underlying} {strike} {name}, {}", expiry.day_code()),
+                tick: Price::from_cents(1),
+                multiplier: 100,
+                fee: Fee::PerUnit(Money::from_cents(65)),
+                product: Product::Option {
+                    underlying: underlying.into(),
+                    kind,
+                    strike: Price::from_cents(strike * 100),
+                    expiry,
+                },
+            };
+            list(engine, option, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// The next two expiries: the third Friday of every month, or of every third month.
+fn expiries(date: Date, every: u32) -> Vec<Date> {
+    let (year, month, _) = date.parts();
+    (0..)
+        .map(|n| Date::new(year, month, 1).add_months(n))
+        .filter(|first| first.parts().1 % every == 0)
+        .map(|first| first.add_days((4 - first.weekday()).rem_euclid(7) + 14))
+        .filter(|&expiry| expiry >= date)
+        .take(2)
+        .collect()
+}
+
+fn quote_around(instrument: &Instrument, price: f64) -> Quote {
+    let (half_spread, lots) = match instrument.product {
+        Product::Stock => ((price * 0.0002).max(0.01), 100),
+        Product::Fx { .. } => (0.00004, 50),
+        Product::Future { .. } => (instrument.tick.as_f64(), 10),
+        Product::Option { .. } => ((price * 0.01).max(0.01), 10),
+        Product::Bond { .. } => {
+            (if credit_spread(&instrument.symbol) > 0.0 { 0.10 } else { 0.02 }, 100)
+        }
+    };
+    let tick = instrument.tick;
+    let bid = Price::nearest(price - half_spread, tick);
+    let ask = Price::nearest(price + half_spread, tick)
+        .max(Price::from_micros(bid.micros() + tick.micros()));
+    let size = || fastrand::u64(1..=10) * lots;
+    Quote { symbol: instrument.symbol.clone(), bid, ask, bid_size: size(), ask_size: size() }
+}
+
+// ---- Movement ----
+
+/// Moves the market by one small random step.
+pub fn tick(engine: &mut Engine) {
+    let mut view = View::of(engine);
+    let draw = |most: f64| (fastrand::f64() * 2.0 - 1.0) * most;
+
+    // Half of a stock's movement is shared with all others.
+    let mood = draw(0.0008);
+    for (symbol, spot) in &mut view.spots {
+        let step = match symbol.as_str() {
+            OIL => draw(0.0014),
+            symbol if is_currency(symbol) => draw(0.0002),
+            _ => mood + draw(0.0012),
+        };
+        let (low, high) = limits(symbol);
+        *spot = (*spot * (1.0 + step)).clamp(low, high);
+    }
+    // The whole curve shifts and tilts, and is slowly pulled back to where it started.
+    let (shift, tilt) = (draw(0.006), draw(0.003));
+    for (point, (_, usual)) in view.curve.iter_mut().zip(FIRST_CURVE) {
+        let pull = (usual - point.rate) * 0.0002;
+        point.rate += shift + tilt * (point.years / 5.0).ln() / 3.0 + pull;
+        point.rate = point.rate.clamp(LOWEST_RATE, HIGHEST_RATE);
+    }
+    publish(engine, &view);
+}
+
+/// Makes a sudden change really happen. Volatility and time stay as they are.
+pub fn shock(engine: &mut Engine, shock: &Shock) {
+    let mut view = View::of(engine).shocked(&Shock { volatility: 0.0, days: 0, ..*shock });
+    for (symbol, spot) in &mut view.spots {
+        let (low, high) = limits(symbol);
+        *spot = spot.clamp(low, high);
+    }
+    for point in &mut view.curve {
+        point.rate = point.rate.clamp(LOWEST_RATE, HIGHEST_RATE);
+    }
+    publish(engine, &view);
+}
+
+/// The range that a simulated price stays in.
+fn limits(symbol: &str) -> (f64, f64) {
+    match symbol {
+        OIL => (5.0, 500.0),
+        symbol if is_currency(symbol) => (0.2, 5.0),
+        _ => (1.0, 10_000.0),
+    }
+}
+
+/// Quotes everything at the new prices, then closes out accounts that lost too much.
+fn publish(engine: &mut Engine, view: &View) {
+    engine.update_rates(with_repo_rates(view.curve.clone()));
+    let instruments: Vec<Instrument> =
+        engine.market().map(|(instrument, _)| instrument.clone()).collect();
+    // Stocks come first, because margin on options depends on them.
+    let (stocks, others): (Vec<_>, Vec<_>) =
+        instruments.iter().partition(|instrument| instrument.product == Product::Stock);
+    for instrument in stocks.into_iter().chain(others) {
+        let quote = quote_around(instrument, view.theory(instrument).price);
+        engine.update_quote(quote).expect("simulated prices are valid");
+    }
+    engine.enforce_margin();
+}
+
+fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {
+    // Loans backed by bonds are safer than other short loans, so they are a little cheaper.
+    let repo = REPO_TERMS
+        .iter()
+        .map(|&days| {
+            let rate = pricing::rate_at(&curve, 0.25) - 0.08 + f64::from(days) * 0.001;
+            RepoRate { days, rate: rate.max(0.0) }
+        })
+        .collect();
+    Rates { curve, repo }
+}
+
+/// Ends the day, and lists new contracts in place of those that expired.
+pub fn next_day(engine: &mut Engine) -> Result<Date, Error> {
+    let date = engine.end_day();
+    list_products(engine)?;
+    Ok(date)
+}
+
+pub async fn run(desk: Desk, bot: SharedBot, history: SharedHistory, every: Duration) {
+    let mut timer = tokio::time::interval(every);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        let (bot, history) = (bot.clone(), history.clone());
+        let next = desk.call(move |engine| {
+            tick(engine);
+            history.lock().expect("the history never panics").record(engine);
+            let mut bot = bot.lock().expect("the bot never panics");
+            if let Err(error) = bot.on_quotes(engine) {
+                eprintln!("the trading bot was stopped: {error}");
+                bot.stop();
+            }
+        });
+        if let Err(Stopped) = next.await {
+            return;
+        }
+    }
+}
+
+// ---- History ----
 
 /// How many prices to remember for charts: 15 minutes, at one a second.
 const REMEMBERED: usize = 900;
@@ -44,10 +543,10 @@ pub struct Point {
 
 impl History {
     pub fn record(&mut self, engine: &Engine) {
+        self.points.retain(|symbol, _| engine.is_listed(symbol));
         for quote in engine.quotes() {
             let points = self.points.entry(quote.symbol.clone()).or_default();
-            let price = Price::from_cents((quote.bid.cents() + quote.ask.cents()) / 2);
-            points.push_back(Point { at: engine.time(), price });
+            points.push_back(Point { at: engine.time(), price: quote.mid() });
             if points.len() > REMEMBERED {
                 points.pop_front();
             }
@@ -57,63 +556,5 @@ impl History {
     /// The prices of one symbol, oldest first.
     pub fn points(&self, symbol: &str) -> Vec<Point> {
         self.points.get(symbol).into_iter().flatten().copied().collect()
-    }
-}
-
-fn quote_around(symbol: &str, name: &str, mid: i64) -> Quote {
-    let half_spread = (mid / 5_000).max(1);
-    let size = || fastrand::u64(1..=10) * 100;
-    Quote {
-        symbol: symbol.to_owned(),
-        name: name.to_owned(),
-        bid: Price::from_cents(mid - half_spread),
-        ask: Price::from_cents(mid + half_spread),
-        bid_size: size(),
-        ask_size: size(),
-    }
-}
-
-/// Lists any company that is not trading yet.
-pub fn list_companies(engine: &mut Engine) {
-    for (symbol, name, price) in LISTINGS {
-        if !engine.quotes().any(|quote| quote.symbol == symbol) {
-            engine
-                .update_quote(quote_around(symbol, name, price))
-                .expect("listing prices are valid");
-        }
-    }
-}
-
-/// Moves every price by up to 0.15% and puts new shares on offer.
-pub fn tick(engine: &mut Engine) {
-    let quotes: Vec<Quote> = engine.quotes().cloned().collect();
-    for quote in quotes {
-        let mid = (quote.bid.cents() + quote.ask.cents()) / 2;
-        let step = (mid * 15 / 10_000).max(1);
-        let mid = (mid + fastrand::i64(-step..=step)).clamp(1_00, 10_000_00);
-        engine
-            .update_quote(quote_around(&quote.symbol, &quote.name, mid))
-            .expect("simulated prices are valid");
-    }
-}
-
-pub async fn run(desk: Desk, bot: SharedBot, history: SharedHistory, every: Duration) {
-    let mut timer = tokio::time::interval(every);
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        timer.tick().await;
-        let (bot, history) = (bot.clone(), history.clone());
-        let next = desk.call(move |engine| {
-            tick(engine);
-            history.lock().expect("the history never panics").record(engine);
-            let mut bot = bot.lock().expect("the bot never panics");
-            if let Err(error) = bot.on_quotes(engine) {
-                eprintln!("the trading bot was stopped: {error}");
-                bot.stop();
-            }
-        });
-        if let Err(Stopped) = next.await {
-            return;
-        }
     }
 }

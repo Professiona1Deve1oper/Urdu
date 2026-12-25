@@ -1,0 +1,524 @@
+//! Short selling, futures, options, bonds, currencies, repos and the end of a day.
+
+use std::collections::BTreeSet;
+
+use urdu::{
+    domain::*,
+    market::{self, View},
+    scenario,
+};
+
+use OptionKind::{Call, Put};
+use Side::{Buy, Sell};
+
+fn money(text: &str) -> Money {
+    text.parse().unwrap()
+}
+
+fn price(text: &str) -> Price {
+    text.parse().unwrap()
+}
+
+fn date(text: &str) -> Date {
+    text.parse().unwrap()
+}
+
+struct Desk {
+    engine: Engine,
+    account: AccountId,
+    placed: u32,
+}
+
+/// 100,000.00 in cash on Monday 4 January 2027, without any fees.
+fn desk() -> Desk {
+    let mut engine = Engine::default();
+    engine.start(date("2027-01-04")).unwrap();
+    let limits = Limits { max_order_value: money("5000000"), ..Limits::default() };
+    let account = engine.open_account("Test", money("100000"), limits).unwrap();
+    let repo = [1, 7].map(|days| RepoRate { days, rate: 3.55 }).to_vec();
+    engine.update_rates(Rates { curve: Vec::new(), repo });
+    Desk { engine, account, placed: 0 }
+}
+
+impl Desk {
+    fn list(&mut self, symbol: &str, tick: &str, multiplier: Qty, product: Product) {
+        let (symbol, name) = (symbol.to_owned(), symbol.to_owned());
+        let (tick, fee) = (price(tick), Fee::Bps(0));
+        self.engine.list(Instrument { symbol, name, tick, multiplier, fee, product }).unwrap();
+    }
+
+    fn stock(&mut self) {
+        self.list("NOVA", "0.01", 1, Product::Stock);
+        self.quote("NOVA", "99.00", "101.00");
+    }
+
+    fn future(&mut self) {
+        let expiry = date("2027-01-06");
+        let product = Product::Future { underlying: "OIL".into(), expiry, margin_bps: 1_000 };
+        self.list("OIL-JAN27", "0.01", 1_000, product);
+        self.quote("OIL-JAN27", "71.99", "72.01");
+    }
+
+    fn option(&mut self, kind: OptionKind, strike: &str, bid: &str, ask: &str) -> String {
+        let symbol = format!("NOVA-{strike}-{kind:?}");
+        let (strike, expiry) = (price(strike), date("2027-01-05"));
+        let product = Product::Option { underlying: "NOVA".into(), kind, strike, expiry };
+        self.list(&symbol, "0.01", 100, product);
+        self.quote(&symbol, bid, ask);
+        symbol
+    }
+
+    /// Pays 3% twice a year, next on 12 January.
+    fn bond(&mut self, maturity: &str) {
+        let product = Product::Bond { coupon_bps: 600, maturity: date(maturity), haircut_bps: 200 };
+        self.list("GOV", "0.01", BOND_MULTIPLIER, product);
+        self.quote("GOV", "99.00", "100.00");
+    }
+
+    fn quote(&mut self, symbol: &str, bid: &str, ask: &str) {
+        let (bid, ask) = (price(bid), price(ask));
+        let quote = Quote { symbol: symbol.into(), bid, ask, bid_size: 1_000, ask_size: 1_000 };
+        self.engine.update_quote(quote).unwrap();
+    }
+
+    fn place(&mut self, symbol: &str, side: Side, qty: Qty, pricing: Pricing) -> &Order {
+        self.placed += 1;
+        let time_in_force = match pricing {
+            Pricing::Market => TimeInForce::Ioc,
+            _ => TimeInForce::Gtc,
+        };
+        let request = OrderRequest {
+            account: self.account,
+            client_order_id: self.placed.to_string(),
+            symbol: symbol.into(),
+            side,
+            pricing,
+            qty,
+            time_in_force,
+        };
+        let id = self.engine.place(request).unwrap().0;
+        self.engine.order(id).unwrap()
+    }
+
+    #[track_caller]
+    fn trade(&mut self, symbol: &str, side: Side, qty: Qty) {
+        let order = self.place(symbol, side, qty, Pricing::Market);
+        assert_eq!(order.status, Status::Filled, "{:?}", order.reason);
+    }
+
+    #[track_caller]
+    fn refused(&mut self, symbol: &str, side: Side, qty: Qty, reason: &str) {
+        let order = self.place(symbol, side, qty, Pricing::Market);
+        assert_eq!(order.status, Status::Rejected);
+        let actual = order.reason.as_deref().unwrap();
+        assert!(actual.contains(reason), "{actual:?} does not mention {reason:?}");
+    }
+
+    fn summary(&self) -> AccountSummary {
+        self.engine.summary(self.account).unwrap()
+    }
+
+    fn cash(&self) -> Money {
+        self.summary().account.cash
+    }
+
+    fn repo(&mut self, direction: Direction, qty: Qty, days: u32) -> Result<RepoId, Error> {
+        self.engine.open_repo(self.account, direction, "GOV", qty, days)
+    }
+}
+
+// ---- Short selling ----
+
+#[test]
+fn a_short_sale_earns_when_the_price_falls() {
+    let mut desk = desk();
+    desk.stock();
+    desk.trade("NOVA", Sell, 100);
+    let summary = desk.summary();
+    assert_eq!(summary.account.cash, money("109900"));
+    // Half of the value is set aside, on top of the money needed to buy the shares back.
+    assert_eq!(summary.margin, money("5050"));
+    assert_eq!(summary.buying_power, money("94750"));
+    assert_eq!(summary.unrealized, money("-200"));
+
+    desk.quote("NOVA", "79.00", "80.00");
+    desk.trade("NOVA", Buy, 100);
+    let summary = desk.summary();
+    assert_eq!((summary.realized, summary.equity), (money("1900"), money("101900")));
+    assert_eq!(summary.margin, Money::ZERO);
+}
+
+#[test]
+fn one_order_can_turn_a_long_position_into_a_short_one() {
+    let mut desk = desk();
+    desk.stock();
+    desk.trade("NOVA", Buy, 10);
+    desk.quote("NOVA", "110.00", "111.00");
+    desk.trade("NOVA", Sell, 30);
+    let position = &desk.summary().positions[0];
+    assert_eq!((position.qty, position.cost), (-20, money("-2200")));
+    assert_eq!(position.realized, money("90"));
+}
+
+// ---- Futures and currencies ----
+
+#[test]
+fn a_future_ties_up_margin_and_settles_every_day() {
+    let mut desk = desk();
+    desk.future();
+    desk.trade("OIL-JAN27", Buy, 2);
+    let summary = desk.summary();
+    assert_eq!(summary.account.cash, money("100000"));
+    assert_eq!(summary.margin, money("14398"));
+
+    desk.quote("OIL-JAN27", "72.99", "73.01");
+    assert_eq!(desk.cash(), money("100000"));
+    desk.engine.end_day();
+    // From 72.01 to 73.00 on 2,000 barrels.
+    assert_eq!(desk.cash(), money("101980"));
+
+    desk.quote("OIL-JAN27", "70.99", "71.01");
+    desk.engine.end_day();
+    assert_eq!(desk.cash(), money("97980"));
+    desk.engine.end_day();
+    let summary = desk.summary();
+    assert!(!desk.engine.is_listed("OIL-JAN27"));
+    assert_eq!((summary.account.cash, summary.equity), (money("97980"), money("97980")));
+    assert_eq!((summary.realized, summary.margin), (money("-2020"), Money::ZERO));
+}
+
+#[test]
+fn margin_limits_the_size_and_unrealized_gains_cannot_be_spent() {
+    let mut desk = desk();
+    desk.future();
+    desk.refused("OIL-JAN27", Buy, 14, "not enough funds");
+    desk.trade("OIL-JAN27", Buy, 13);
+    desk.quote("OIL-JAN27", "73.99", "74.01");
+    desk.refused("OIL-JAN27", Buy, 1, "not enough funds");
+    // Getting out is always possible, even with less than nothing to spend.
+    desk.quote("OIL-JAN27", "69.99", "70.01");
+    assert!(desk.summary().buying_power < Money::ZERO);
+    desk.trade("OIL-JAN27", Sell, 5);
+}
+
+#[test]
+fn losing_too_much_margin_closes_the_position() {
+    let mut desk = desk();
+    desk.future();
+    desk.stock();
+    desk.trade("NOVA", Buy, 10);
+    desk.trade("OIL-JAN27", Buy, 13);
+    desk.quote("OIL-JAN27", "71.00", "71.02");
+    desk.engine.enforce_margin();
+    assert_eq!(desk.summary().account.position_qty("OIL-JAN27"), 13);
+    desk.quote("OIL-JAN27", "69.00", "69.02");
+    desk.engine.enforce_margin();
+    let summary = desk.summary();
+    assert_eq!(summary.account.position_qty("OIL-JAN27"), 0);
+    assert_eq!(summary.account.position_qty("NOVA"), 10, "paid positions stay");
+    let called = |event: &Recorded| matches!(event.event, Event::MarginCalled { .. });
+    assert!(desk.engine.activity(desk.account).iter().any(called));
+}
+
+#[test]
+fn currencies_are_exact_to_the_fifth_decimal() {
+    let mut desk = desk();
+    let product = Product::Fx { base: "EUR".into(), margin_bps: 500 };
+    desk.list("EURUSD", "0.00001", 1_000, product);
+    desk.quote("EURUSD", "1.08501", "1.08503");
+    desk.trade("EURUSD", Sell, 100);
+    assert_eq!(desk.summary().margin, money("5425.15"));
+    desk.quote("EURUSD", "1.08399", "1.08401");
+    desk.trade("EURUSD", Buy, 100);
+    assert_eq!(desk.cash(), money("100100"));
+}
+
+// ---- Options ----
+
+#[test]
+fn options_pay_what_they_are_worth_at_expiry() {
+    for (kind, strike, paid) in
+        [(Call, "95.00", "500"), (Call, "105.00", "0"), (Put, "105.00", "500")]
+    {
+        let mut desk = desk();
+        desk.stock();
+        let symbol = desk.option(kind, strike, "2.00", "3.00");
+        desk.trade(&symbol, Buy, 1);
+        assert_eq!(desk.cash(), money("99700"));
+        desk.engine.end_day();
+        assert!(desk.engine.is_listed(&symbol));
+        desk.engine.end_day();
+        assert!(!desk.engine.is_listed(&symbol));
+        assert_eq!(desk.cash(), money("99700") + money(paid), "{kind:?} {strike}");
+    }
+}
+
+#[test]
+fn writing_an_option_needs_margin_and_pays_out_at_expiry() {
+    let mut desk = desk();
+    desk.stock();
+    let symbol = desk.option(Call, "95.00", "7.00", "8.00");
+    desk.trade(&symbol, Sell, 2);
+    let summary = desk.summary();
+    assert_eq!(summary.account.cash, money("101400"));
+    // 20% of the stock price for 200 shares, and a cent for rounding.
+    assert_eq!(summary.margin, money("4000.01"));
+    assert_eq!(summary.buying_power, money("101400") - money("1600") - money("4000.01"));
+    desk.quote("NOVA", "119.00", "121.00");
+    desk.engine.end_day();
+    desk.engine.end_day();
+    assert_eq!(desk.cash(), money("101400") - money("5000"));
+}
+
+// ---- Bonds ----
+
+#[test]
+fn a_bond_trades_with_its_interest_and_pays_coupons_until_it_is_repaid() {
+    let mut desk = desk();
+    desk.bond("2027-07-12");
+    let bond = desk.engine.instrument("GOV").unwrap().clone();
+    let accrued = bond.accrued(desk.engine.date());
+    // 176 of the 184 days since 12 July, on a coupon of 30.00.
+    assert_eq!(accrued, money("28.69"));
+    desk.trade("GOV", Buy, 10);
+    assert_eq!(desk.cash(), money("90000") - money("286.90"));
+    assert_eq!(desk.summary().interest, Money::ZERO);
+
+    while desk.engine.date() < date("2027-01-12") {
+        desk.engine.end_day();
+    }
+    assert_eq!(desk.cash(), money("90000") - money("286.90") + money("300"));
+    assert_eq!(desk.summary().interest, money("13.10"));
+    while desk.engine.is_listed("GOV") {
+        desk.engine.end_day();
+    }
+    assert_eq!(desk.engine.date(), date("2027-07-12"));
+    let summary = desk.summary();
+    assert_eq!(summary.account.cash, money("100000") - money("286.90") + money("600"));
+    assert_eq!((summary.realized, summary.interest), (Money::ZERO, money("313.10")));
+}
+
+// ---- Repos ----
+
+#[test]
+fn borrowing_against_bonds_costs_interest_and_blocks_them() {
+    let mut desk = desk();
+    desk.bond("2030-07-12");
+    desk.trade("GOV", Buy, 90);
+    let before = desk.summary();
+    let id = desk.repo(Direction::Borrow, 60, 7).unwrap();
+    let repo = desk.engine.repos(desk.account).next().unwrap().clone();
+    // 990.00 and 28.69 interest a bond, less 2%.
+    assert_eq!(repo.cash, money("61121.40") - money("1222.43"));
+    assert_eq!((repo.id, repo.rate_bps, repo.end), (id, 360, date("2027-01-11")));
+    let summary = desk.summary();
+    assert_eq!(summary.account.cash, before.account.cash + repo.cash);
+    assert_eq!((summary.equity, summary.borrowed), (before.equity, repo.cash));
+
+    desk.refused("GOV", Sell, 31, "30 are available");
+    assert!(matches!(desk.repo(Direction::Borrow, 31, 1), Err(Error::Rejected(_))));
+    desk.trade("GOV", Sell, 30);
+    let cash = desk.cash();
+    for _ in 0..5 {
+        desk.engine.end_day();
+    }
+    assert_eq!(desk.engine.repos(desk.account).count(), 0);
+    // 3.60% for 7 of 360 days.
+    let interest = money("41.92");
+    assert_eq!(desk.cash(), cash - repo.cash - interest);
+    desk.trade("GOV", Sell, 60);
+}
+
+#[test]
+fn a_loan_that_cannot_be_repaid_is_renewed() {
+    let mut desk = desk();
+    desk.bond("2030-07-12");
+    desk.stock();
+    desk.trade("GOV", Buy, 90);
+    desk.repo(Direction::Borrow, 90, 1).unwrap();
+    desk.trade("NOVA", Buy, 900);
+    let owed = desk.summary().borrowed;
+    desk.engine.end_day();
+    let repos: Vec<_> = desk.engine.repos(desk.account).collect();
+    assert_eq!(repos.len(), 1);
+    assert!(repos[0].cash > owed, "the interest is added to the loan");
+    assert!(desk.cash() >= Money::ZERO);
+    desk.trade("NOVA", Sell, 900);
+    desk.engine.end_day();
+    assert_eq!(desk.engine.repos(desk.account).count(), 0);
+}
+
+#[test]
+fn lending_cash_earns_interest() {
+    let mut desk = desk();
+    desk.bond("2030-07-12");
+    desk.stock();
+    assert!(matches!(desk.repo(Direction::Lend, 200, 1), Err(Error::Rejected(_))));
+    assert!(matches!(desk.repo(Direction::Lend, 1, 2), Err(Error::Invalid(_))));
+    let on_a_stock = desk.engine.open_repo(desk.account, Direction::Lend, "NOVA", 1, 1);
+    assert!(matches!(on_a_stock, Err(Error::Invalid(_))));
+    desk.repo(Direction::Lend, 50, 1).unwrap();
+    let lent = desk.summary().lent;
+    assert_eq!(desk.cash(), money("100000") - lent);
+    assert_eq!(desk.summary().equity, money("100000"));
+    desk.engine.end_day();
+    // 3.50% for one day on 49,916.05.
+    assert_eq!(desk.cash(), money("100004.85"));
+    assert_eq!(desk.summary().interest, money("4.85"));
+}
+
+// ---- The simulated market ----
+
+fn full_market(deposit: &str) -> Desk {
+    let mut engine = Engine::default();
+    market::list_products(&mut engine).unwrap();
+    let limits = Limits { max_order_value: money("5000000"), ..Limits::default() };
+    let account = engine.open_account("Test", money(deposit), limits).unwrap();
+    Desk { engine, account, placed: 0 }
+}
+
+#[test]
+fn prices_follow_from_each_other() {
+    let desk = full_market("1000000");
+    let mid = |symbol: &str| desk.engine.quote(symbol).unwrap().mid().as_f64();
+    let bonds: Vec<f64> = desk
+        .engine
+        .market()
+        .filter(|(instrument, _)| matches!(instrument.product, Product::Bond { .. }))
+        .map(|(_, quote)| quote.mid().as_f64())
+        .collect();
+    assert_eq!(bonds.len(), 6);
+    assert!(bonds.iter().all(|price| (90.0..110.0).contains(price)), "{bonds:?}");
+    // Put-call parity: a call less a put is worth the stock less the discounted strike.
+    let parity = mid("NOVA-15JAN27-185C") - mid("NOVA-15JAN27-185P");
+    let expected = mid("NOVA") - 185.0 * (-0.043 * 11.0 / 365.25_f64).exp();
+    assert!((parity - expected).abs() < 0.03, "{parity} and {expected}");
+}
+
+#[test]
+fn scenarios_hurt_the_right_positions() {
+    let mut desk = full_market("1000000");
+    let view = View::of(&desk.engine);
+    let crash = market::Shock { stocks: -20.0, ..market::Shock::default() };
+    let rates = market::Shock { rates: 1.0, ..market::Shock::default() };
+    desk.trade("NOVA", Buy, 100);
+    let profit = |desk: &Desk, shock| scenario::profit(&desk.engine, desk.account, &view, shock);
+    let value = view_price(&desk, "NOVA") * 100.0;
+    assert!((profit(&desk, &crash) + value * 0.2).abs() < 0.02);
+    assert_eq!(profit(&desk, &rates), 0.0);
+    desk.trade("NOVA-15JAN27-185P", Buy, 1);
+    assert!(profit(&desk, &crash) > -value * 0.2 + 2_500.0, "the put protects the shares");
+    desk.trade("GOV-JAN37", Buy, 50);
+    let loss = profit(&desk, &rates);
+    assert!((-45.0..-35.0).contains(&loss), "10-year bonds lose about 8 basis points: {loss}");
+}
+
+fn view_price(desk: &Desk, symbol: &str) -> f64 {
+    desk.engine.quote(symbol).unwrap().mid().as_f64()
+}
+
+/// Random trading in every product, through many days. The books must balance to the cent.
+#[test]
+fn the_books_balance_across_all_products() {
+    let threads: Vec<_> =
+        (0..12).map(|seed| std::thread::spawn(move || trade_at_random(seed))).collect();
+    let mut seen = BTreeSet::new();
+    for thread in threads {
+        seen.extend(thread.join().unwrap());
+    }
+    for kind in [
+        "coupon_paid",
+        "margin_called",
+        "order_filled",
+        "order_triggered",
+        "position_expired",
+        "position_settled",
+        "repo_closed",
+        "repo_opened",
+    ] {
+        assert!(seen.contains(kind), "{kind} never happened: {seen:?}");
+    }
+}
+
+/// Returns the kinds of events that happened.
+fn trade_at_random(seed: u64) -> BTreeSet<String> {
+    let mut kinds = BTreeSet::new();
+    fastrand::seed(seed);
+    // Small accounts run into margin calls, and large ones hold more kinds of positions.
+    let mut desk = full_market(["100000", "300000", "1000000"][seed as usize % 3]);
+    let mut journal = desk.engine.take_unsaved();
+    for step in 0..800 {
+        desk.engine.set_time(step);
+        let listed: Vec<(Instrument, Quote)> = desk
+            .engine
+            .market()
+            .map(|(instrument, quote)| (instrument.clone(), quote.clone()))
+            .collect();
+        match fastrand::u32(0..20) {
+            0..=9 => {
+                let (instrument, quote) = &listed[fastrand::usize(..listed.len())];
+                let side = if fastrand::bool() { Buy } else { Sell };
+                let tick = instrument.tick.micros();
+                let near = quote.price_for(side).micros() + fastrand::i64(-20..=9) * tick;
+                let near = Price::from_micros(near.max(tick));
+                let pricing = match fastrand::u32(0..3) {
+                    0 => Pricing::Limit(near),
+                    1 if side == Sell => Pricing::Stop { stop: near, limit: None },
+                    _ => Pricing::Market,
+                };
+                desk.place(&instrument.symbol, side, fastrand::u64(1..=60), pricing);
+            }
+            10..=11 => {
+                let (instrument, _) = &listed[fastrand::usize(..listed.len())];
+                let direction = if fastrand::bool() { Direction::Borrow } else { Direction::Lend };
+                let days = [1, 7, 30][fastrand::usize(..3)];
+                let qty = fastrand::u64(1..=30);
+                let symbol = &instrument.symbol;
+                let _ = desk.engine.open_repo(desk.account, direction, symbol, qty, days);
+            }
+            12 => {
+                let _ = desk.engine.cancel(fastrand::u64(1..=u64::from(desk.placed) + 1));
+            }
+            13 if fastrand::u32(0..4) == 0 => {
+                let move_by = |most: f64| (fastrand::f64() * 2.0 - 1.0) * most;
+                let (stocks, oil, rates) = (move_by(15.0), move_by(20.0), move_by(60.0));
+                let shock = market::Shock { stocks, oil, rates, ..market::Shock::default() };
+                market::shock(&mut desk.engine, &shock);
+            }
+            13..=14 => {
+                for _ in 0..fastrand::u32(1..=5) {
+                    market::next_day(&mut desk.engine).unwrap();
+                }
+            }
+            _ => (0..fastrand::u32(1..=30)).for_each(|_| market::tick(&mut desk.engine)),
+        }
+        for recorded in desk.engine.take_unsaved() {
+            let text = serde_json::to_string(&recorded).unwrap();
+            let kind = serde_json::to_value(&recorded.event).unwrap()["type"].clone();
+            kinds.insert(kind.as_str().unwrap().to_owned());
+            journal.push(serde_json::from_str(&text).unwrap());
+        }
+
+        let summary = desk.summary();
+        assert_eq!(
+            summary.equity - summary.account.deposited,
+            summary.realized + summary.unrealized + summary.interest - summary.account.fees,
+            "seed {seed}, step {step}"
+        );
+        for (symbol, position) in &summary.account.positions {
+            assert!(position.qty == 0 || desk.engine.is_listed(symbol), "{symbol}");
+            assert!(position.qty != 0 || position.cost == Money::ZERO, "{symbol}");
+        }
+        for repo in desk.engine.repos(desk.account) {
+            let held = summary.account.position_qty(&repo.symbol);
+            assert!(repo.direction == Direction::Lend || held >= repo.qty as i64);
+        }
+    }
+
+    let replayed = Engine::replay(journal);
+    assert_eq!(replayed.account(desk.account), desk.engine.account(desk.account));
+    assert!(replayed.orders(desk.account).eq(desk.engine.orders(desk.account)));
+    assert!(replayed.repos(desk.account).eq(desk.engine.repos(desk.account)));
+    assert_eq!(replayed.date(), desk.engine.date());
+    kinds
+}

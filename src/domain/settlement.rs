@@ -1,0 +1,291 @@
+//! What happens besides trading: the end of a day, repos and margin calls.
+
+use super::{
+    AccountId, Date, Direction, Engine, Error, Event, Money, OptionKind, OrderRequest, Price,
+    Pricing, Product, Qty, Quote, Rejection, Repo, RepoId, RepoRate, Side, TimeInForce,
+    engine::{conflict, invalid, is_bond},
+};
+
+/// An account is closed out when it has lost this share of its margin, in basis points.
+const MARGIN_CALL_BPS: u32 = 2_500;
+/// Borrowers pay this much over the middle repo rate, and lenders get this much less.
+const REPO_SPREAD_BPS: u32 = 5;
+/// The most an account can borrow through repos, as a multiple of what it is worth.
+const MAX_LEVERAGE: i64 = 3;
+/// Bonds are repaid at 100% of their face value.
+const PAR: Price = Price::from_cents(100_00);
+const NOTHING: Price = Price::from_micros(0);
+
+impl Engine {
+    /// Opens for business. It has to be called once, before the first trade.
+    pub fn start(&mut self, date: Date) -> Result<(), Error> {
+        if self.date != Date::default() {
+            return conflict("trading has already started");
+        }
+        self.record(Event::DayStarted { date: date.business_day() });
+        Ok(())
+    }
+
+    /// Ends the trading day: expires orders and contracts, pays out profits, losses and interest,
+    /// and moves on to the next business day.
+    pub fn end_day(&mut self) -> Date {
+        let today = self.date;
+        for account in self.account_ids() {
+            for id in self.open_orders(account) {
+                let order = self.order(id).expect("open orders exist");
+                if order.request.time_in_force == TimeInForce::Day {
+                    self.record(Event::OrderExpired { order: id, reason: "the day ended".into() });
+                }
+            }
+        }
+
+        // Stocks that options depend on never expire, so the order does not matter here.
+        for symbol in self.ending(|instrument| instrument.expiry(), today) {
+            let price = self.final_price(&symbol);
+            self.retire(&symbol, price);
+        }
+        for (account, symbol) in self.holdings(|instrument| instrument.is_margined()) {
+            if let Some(price) = self.settlement_price(&symbol) {
+                self.record(Event::PositionSettled { account, symbol, price });
+            }
+        }
+
+        let next = today.next_business_day();
+        self.record(Event::DayStarted { date: next });
+
+        for (account, symbol) in self.holdings(is_bond) {
+            let bond = &self.instruments[&symbol];
+            let amount = bond.coupon().times(self.accounts[&account].position_qty(&symbol));
+            for _ in bond.coupon_dates(today, next) {
+                let symbol = symbol.clone();
+                self.record(Event::CouponPaid { account, symbol, amount });
+            }
+        }
+        // Repos come before repayments, because they give back the bonds that are repaid.
+        let due: Vec<RepoId> =
+            self.repos.values().filter(|repo| repo.end <= next).map(|repo| repo.id).collect();
+        for id in due {
+            self.finish_repo(id);
+        }
+        for symbol in self.ending(|instrument| instrument.maturity(), next) {
+            self.retire(&symbol, PAR);
+        }
+        next
+    }
+
+    fn account_ids(&self) -> Vec<AccountId> {
+        self.accounts.keys().copied().collect()
+    }
+
+    fn ending(&self, end: impl Fn(&super::Instrument) -> Option<Date>, by: Date) -> Vec<String> {
+        let ended = |instrument: &&super::Instrument| end(instrument).is_some_and(|end| end <= by);
+        self.market()
+            .map(|(instrument, _)| instrument)
+            .filter(ended)
+            .map(|i| i.symbol.clone())
+            .collect()
+    }
+
+    fn holdings(&self, include: impl Fn(&super::Instrument) -> bool) -> Vec<(AccountId, String)> {
+        let mut list = Vec::new();
+        for account in self.accounts.values() {
+            for (symbol, position) in &account.positions {
+                if position.qty != 0 && include(&self.instruments[symbol]) {
+                    list.push((account.id, symbol.clone()));
+                }
+            }
+        }
+        list
+    }
+
+    /// The middle price, rounded down to a tick so that values stay exact.
+    fn settlement_price(&self, symbol: &str) -> Option<Price> {
+        let (mid, tick) = (self.quotes.get(symbol)?.mid(), self.instruments[symbol].tick);
+        Some(Price::from_micros(mid.micros() - mid.micros() % tick.micros()))
+    }
+
+    fn final_price(&self, symbol: &str) -> Price {
+        let instrument = &self.instruments[symbol];
+        let Product::Option { underlying, kind, strike, .. } = &instrument.product else {
+            return self.settlement_price(symbol).unwrap_or(NOTHING);
+        };
+        let spot = self.quotes.get(underlying).map_or(*strike, Quote::mid).micros();
+        let worth = match kind {
+            OptionKind::Call => spot - strike.micros(),
+            OptionKind::Put => strike.micros() - spot,
+        }
+        .max(0);
+        Price::from_micros(worth - worth % instrument.tick.micros())
+    }
+
+    /// Pays out every position at a final price and stops the trading.
+    fn retire(&mut self, symbol: &str, price: Price) {
+        for account in self.account_ids() {
+            for id in self.open_orders(account) {
+                if self.order(id).expect("open orders exist").request.symbol == symbol {
+                    let reason = "trading in this instrument has ended".into();
+                    self.record(Event::OrderExpired { order: id, reason });
+                }
+            }
+            if self.accounts[&account].position_qty(symbol) != 0 {
+                let symbol = symbol.to_owned();
+                self.record(Event::PositionExpired { account, symbol, price });
+            }
+        }
+        self.record(Event::InstrumentDelisted { symbol: symbol.to_owned() });
+    }
+
+    // ---- Repos ----
+
+    /// Borrows cash against bonds, or lends cash and receives bonds as security.
+    pub fn open_repo(
+        &mut self,
+        account: AccountId,
+        direction: Direction,
+        symbol: &str,
+        qty: Qty,
+        days: u32,
+    ) -> Result<RepoId, Error> {
+        let owner = self.account(account)?;
+        let terms = self.terms(symbol).ok_or(Error::NotFound("symbol"))?;
+        let Product::Bond { maturity, haircut_bps, .. } = terms.instrument.product else {
+            return invalid("a repo needs bonds as security");
+        };
+        let Some(rate) = self.rates.repo.iter().find(|rate| rate.days == days) else {
+            return invalid("there is no repo rate for this term");
+        };
+        let end = self.date.add_days(days as i32).business_day();
+        if end >= maturity {
+            return invalid("the bond is repaid before the repo would end");
+        }
+        if qty == 0 || qty > owner.limits.max_order_qty {
+            return invalid(format!("choose between 1 and {} bonds", owner.limits.max_order_qty));
+        }
+        if let Some(reason) = &owner.halted {
+            return Err(Rejection::Halted(reason.clone()).into());
+        }
+        let value = terms.market_value(qty as i64);
+        let cash = value - value.bps(haircut_bps);
+        let rate_bps = match direction {
+            Direction::Borrow => {
+                let used = self.open_qty(account, symbol, Side::Sell, None);
+                let free =
+                    owner.position_qty(symbol) - (used + self.pledged(account, symbol)) as i64;
+                if qty as i64 > free {
+                    return Err(Rejection::Holding { qty, available: free.max(0) }.into());
+                }
+                let summary = self.summary(account)?;
+                let limit = summary.equity.times(MAX_LEVERAGE);
+                if summary.borrowed + cash > limit {
+                    return Err(Rejection::Leverage { limit: limit.max(Money::ZERO) }.into());
+                }
+                borrowing_rate(rate)
+            }
+            Direction::Lend => {
+                let available = self.funds(owner, None, None);
+                if cash > available {
+                    return Err(Rejection::Funds { needed: cash, available }.into());
+                }
+                middle_rate(rate).saturating_sub(REPO_SPREAD_BPS)
+            }
+        };
+        let id = self.repo_count + 1;
+        let (symbol, start) = (symbol.to_owned(), self.date);
+        let repo = Repo { id, account, direction, symbol, qty, cash, rate_bps, start, end };
+        self.record(Event::RepoOpened { repo });
+        Ok(id)
+    }
+
+    pub fn repos(&self, account: AccountId) -> impl Iterator<Item = &Repo> {
+        self.repos.values().filter(move |repo| repo.account == account)
+    }
+
+    /// Bonds that were handed over in repos, so they cannot be sold.
+    pub(super) fn pledged(&self, account: AccountId, symbol: &str) -> Qty {
+        self.repos(account)
+            .filter(|repo| repo.direction == Direction::Borrow && repo.symbol == symbol)
+            .map(|repo| repo.qty)
+            .sum()
+    }
+
+    /// Pays a repo back. If the borrower cannot, the loan is renewed until the next day.
+    fn finish_repo(&mut self, id: RepoId) {
+        let repo = self.repos[&id].clone();
+        let sign = if repo.direction == Direction::Lend { 1 } else { -1 };
+        let cash = repo.value(self.date);
+        let interest = repo.interest(self.date).times(sign);
+        let account = repo.account;
+        let short = self.funds(&self.accounts[&account], None, None) + cash < Money::ZERO;
+        self.record(Event::RepoClosed { account, repo: id, cash, interest });
+
+        let end = self.date.next_business_day();
+        let outlives = self.instruments[&repo.symbol].maturity().is_some_and(|date| date > end);
+        if repo.direction == Direction::Borrow && short && outlives {
+            let rate_bps = self.rates.repo.first().map_or(repo.rate_bps, borrowing_rate);
+            let (id, start) = (self.repo_count + 1, self.date);
+            let renewed = Repo { id, cash: -cash, rate_bps, start, end, ..repo };
+            self.record(Event::RepoOpened { repo: renewed });
+        }
+    }
+
+    // ---- Margin calls ----
+
+    /// Closes the margined and short positions of accounts whose losses have used up too much of
+    /// their margin. Positions that are paid for are left alone.
+    pub fn enforce_margin(&mut self) {
+        for id in self.account_ids() {
+            let account = &self.accounts[&id];
+            let on_margin: Vec<(String, i64, Money)> = account
+                .positions
+                .iter()
+                .filter_map(|(symbol, position)| {
+                    let margin = self.terms(symbol)?.margin(position.qty);
+                    (margin > Money::ZERO).then(|| (symbol.clone(), position.qty, margin))
+                })
+                .collect();
+            if on_margin.is_empty() {
+                continue;
+            }
+            let margin: Money = on_margin.iter().map(|(_, _, margin)| *margin).sum();
+            // Open orders do not count here: they are canceled first.
+            let free = self.funds_without_orders(account);
+            if free + margin.bps(MARGIN_CALL_BPS) >= Money::ZERO {
+                continue;
+            }
+            self.record(Event::MarginCalled { account: id, shortfall: -free });
+            self.cancel_all(id, "margin call");
+            for (symbol, qty, _) in on_margin {
+                self.force_close(id, symbol, qty);
+            }
+        }
+    }
+
+    fn force_close(&mut self, account: AccountId, symbol: String, qty: i64) {
+        let side = if qty > 0 { Side::Sell } else { Side::Buy };
+        if self.quotes[&symbol].size_for(side) == 0 {
+            return;
+        }
+        let order = self.next_order_id();
+        let request = OrderRequest {
+            account,
+            // Clients cannot use spaces, so this never clashes with one of their orders.
+            client_order_id: format!("margin call {order}"),
+            symbol,
+            side,
+            pricing: Pricing::Market,
+            qty: qty.unsigned_abs(),
+            time_in_force: TimeInForce::Ioc,
+        };
+        self.record(Event::OrderAccepted { order, request });
+        self.trade(order);
+    }
+}
+
+/// In basis points.
+fn middle_rate(rate: &RepoRate) -> u32 {
+    (rate.rate * 100.0).round().max(0.0) as u32
+}
+
+fn borrowing_rate(rate: &RepoRate) -> u32 {
+    middle_rate(rate) + REPO_SPREAD_BPS
+}

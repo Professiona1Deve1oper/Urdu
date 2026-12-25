@@ -36,9 +36,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn prepare(engine: &mut Engine) -> Result<(), urdu::domain::Error> {
-    market::list_companies(engine);
+    market::list_products(engine)?;
     if engine.accounts().next().is_none() {
-        engine.open_account("Paper account", Money::from_cents(100_000_00), Limits::default())?;
+        engine.open_account("Paper account", Money::from_cents(1_000_000_00), Limits::default())?;
     }
     Ok(())
 }

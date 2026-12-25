@@ -37,7 +37,16 @@ impl Desk {
     pub fn start(journal: Journal) -> rusqlite::Result<Self> {
         let mut engine = Engine::replay(journal.events()?);
         engine.set_time(now());
-        for quote in journal.quotes()? {
+        if let Some(rates) = journal.rates()? {
+            engine.update_rates(rates);
+        }
+        // Quotes of contracts that have expired since are left behind.
+        for quote in journal
+            .quotes()?
+            .into_iter()
+            .filter(|quote| engine.is_listed(&quote.symbol))
+            .collect::<Vec<_>>()
+        {
             if let Err(error) = engine.update_quote(quote) {
                 eprintln!("skipped a saved quote: {error}");
             }
@@ -78,7 +87,7 @@ fn run(mut engine: Engine, mut journal: Journal, mut inbox: mpsc::Receiver<Job>)
         let quotes: Vec<Quote> = engine.quotes().cloned().collect();
         let changed = quotes.iter().filter(|quote| !saved_quotes.contains(quote));
         if !events.is_empty() || quotes != saved_quotes {
-            if let Err(error) = journal.save(&events, changed) {
+            if let Err(error) = journal.save(&events, changed, engine.rates()) {
                 // Memory is now ahead of the disk. Stop instead of confirming unsaved orders.
                 eprintln!("could not save to the journal, stopping the engine: {error}");
                 return;

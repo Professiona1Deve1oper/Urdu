@@ -20,10 +20,13 @@ use crate::{
     bot::{Bot, SharedBot},
     desk::{Desk, Stopped},
     domain::{
-        AccountId, AccountSummary, Amendment, Engine, Error, Event, Limits, Money, Order, OrderId,
-        OrderRequest, Price, Pricing, Qty, Quote, Recorded, Side, Status, TimeInForce,
+        AccountId, Amendment, Date, Direction, Engine, Error, Event, Instrument, Limits, Money,
+        Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId,
+        Side, Status, TimeInForce,
     },
-    market::{Point, SharedHistory},
+    market::{self, BondFigures, Point, SharedHistory, Shock, Theory, View},
+    pricing::Greeks,
+    scenario::{self, RiskReport},
 };
 
 const DEFAULT_PAGE: usize = 50;
@@ -41,8 +44,9 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/", get(|| async { Html(include_str!("../static/index.html")) }))
         .route("/chart.js", get(|| async { script(include_str!("../static/chart.js")) }))
         .route("/health", get(health))
-        .route("/api/quotes", get(quotes))
-        .route("/api/session/close", post(close_session))
+        .route("/api/market", get(whole_market))
+        .route("/api/market/shock", post(shock_market))
+        .route("/api/day/end", post(end_day))
         .route("/api/chart", get(chart))
         .route("/api/bot", get(bot_status))
         .route("/api/bot/start", post(start_bot))
@@ -51,6 +55,10 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}", get(account))
         .route("/api/accounts/{id}/halt", post(halt))
         .route("/api/accounts/{id}/resume", post(resume))
+        .route("/api/accounts/{id}/activity", get(activity))
+        .route("/api/accounts/{id}/risk", get(risk))
+        .route("/api/accounts/{id}/scenario", post(run_scenario))
+        .route("/api/repos", get(repos).post(open_repo))
         .route("/api/orders", get(orders).post(place))
         .route("/api/orders/{id}", get(order).patch(amend))
         .route("/api/orders/{id}/cancel", post(cancel))
@@ -164,10 +172,14 @@ struct AccountView {
     deposited: Money,
     cash: Money,
     reserved: Money,
+    margin: Money,
     buying_power: Money,
     equity: Money,
     realized: Money,
     unrealized: Money,
+    interest: Money,
+    borrowed: Money,
+    lent: Money,
     fees: Money,
     limits: Limits,
     positions: Vec<PositionView>,
@@ -176,52 +188,59 @@ struct AccountView {
 #[derive(Serialize)]
 struct PositionView {
     symbol: String,
-    qty: Qty,
-    avg_cost: Option<String>,
+    /// Negative for a short position.
+    qty: i64,
+    avg_cost: Option<Price>,
     market_value: Money,
+    margin: Money,
     unrealized: Money,
     realized: Money,
 }
 
-impl From<AccountSummary> for AccountView {
-    fn from(summary: AccountSummary) -> Self {
+impl AccountView {
+    fn find(engine: &Engine, id: AccountId) -> Result<Self, Error> {
+        let summary = engine.summary(id)?;
         let account = summary.account;
-        AccountView {
+        let positions = summary
+            .positions
+            .into_iter()
+            .map(|position| PositionView {
+                avg_cost: average(engine, &position.symbol, position.cost, position.qty),
+                symbol: position.symbol,
+                qty: position.qty,
+                market_value: position.market_value,
+                margin: position.margin,
+                unrealized: position.unrealized,
+                realized: position.realized,
+            })
+            .collect();
+        Ok(AccountView {
             id: account.id,
             name: account.name,
             halted: account.halted,
             deposited: account.deposited,
             cash: account.cash,
             reserved: summary.reserved,
+            margin: summary.margin,
             buying_power: summary.buying_power,
             equity: summary.equity,
             realized: summary.realized,
             unrealized: summary.unrealized,
+            interest: summary.interest,
+            borrowed: summary.borrowed,
+            lent: summary.lent,
             fees: account.fees,
             limits: account.limits,
-            positions: summary
-                .positions
-                .into_iter()
-                .map(|position| PositionView {
-                    avg_cost: average(position.cost, position.qty),
-                    symbol: position.symbol,
-                    qty: position.qty,
-                    market_value: position.market_value,
-                    unrealized: position.unrealized,
-                    realized: position.realized,
-                })
-                .collect(),
-        }
+            positions,
+        })
     }
 }
 
-/// An average price with 4 decimals. It is only for display; the exact totals are kept instead.
-fn average(total: Money, qty: Qty) -> Option<String> {
-    if qty == 0 {
-        return None;
-    }
-    let ten_thousandths = i128::from(total.cents()) * 100 / i128::from(qty);
-    Some(format!("{}.{:04}", ten_thousandths / 10_000, ten_thousandths % 10_000))
+/// An average price. It is only for display; the exact totals are kept instead.
+fn average(engine: &Engine, symbol: &str, total: Money, qty: i64) -> Option<Price> {
+    let units = i128::from(qty) * i128::from(engine.instrument(symbol)?.multiplier);
+    let micros = (i128::from(total.cents()) * 10_000).checked_div(units)?;
+    Some(Price::from_micros(micros as i64))
 }
 
 async fn accounts(State(desk): State<Desk>) -> ApiResult<Response> {
@@ -241,16 +260,16 @@ async fn open_account(State(desk): State<Desk>, body: Body<OpenAccount>) -> ApiR
     let summary = desk
         .call(move |engine| {
             let id = engine.open_account(&body.name, body.deposit, body.limits)?;
-            engine.summary(id)
+            AccountView::find(engine, id)
         })
         .await??;
-    Ok((StatusCode::CREATED, Json(AccountView::from(summary))).into_response())
+    Ok((StatusCode::CREATED, Json(summary)).into_response())
 }
 
 async fn account(State(desk): State<Desk>, id: Id) -> ApiResult<Json<AccountView>> {
     let Path(id) = id?;
-    let summary = desk.call(move |engine| engine.summary(id)).await??;
-    Ok(Json(summary.into()))
+    let summary = desk.call(move |engine| AccountView::find(engine, id)).await??;
+    Ok(Json(summary))
 }
 
 async fn halt(State(desk): State<Desk>, id: Id, body: Body<Halt>) -> ApiResult<Json<AccountView>> {
@@ -258,10 +277,10 @@ async fn halt(State(desk): State<Desk>, id: Id, body: Body<Halt>) -> ApiResult<J
     let summary = desk
         .call(move |engine| {
             engine.halt(id, &body.reason)?;
-            engine.summary(id)
+            AccountView::find(engine, id)
         })
         .await??;
-    Ok(Json(summary.into()))
+    Ok(Json(summary))
 }
 
 async fn resume(State(desk): State<Desk>, id: Id) -> ApiResult<Json<AccountView>> {
@@ -269,10 +288,10 @@ async fn resume(State(desk): State<Desk>, id: Id) -> ApiResult<Json<AccountView>
     let summary = desk
         .call(move |engine| {
             engine.resume(id)?;
-            engine.summary(id)
+            AccountView::find(engine, id)
         })
         .await??;
-    Ok(Json(summary.into()))
+    Ok(Json(summary))
 }
 
 // ---- Orders ----
@@ -377,7 +396,7 @@ struct OrderView {
     triggered: bool,
     status: Status,
     filled: Qty,
-    avg_price: Option<String>,
+    avg_price: Option<Price>,
     fees: Money,
     reason: Option<String>,
     placed_at: u64,
@@ -387,8 +406,8 @@ struct OrderView {
 }
 
 impl OrderView {
-    fn new(order: &Order, history: &[Recorded]) -> Self {
-        let request = &order.request;
+    fn new(engine: &Engine, order: &Order) -> Self {
+        let (request, history) = (&order.request, engine.order_history(order.id));
         OrderView {
             id: order.id,
             client_order_id: request.client_order_id.clone(),
@@ -403,7 +422,7 @@ impl OrderView {
             triggered: order.is_triggered(),
             status: order.status,
             filled: order.filled,
-            avg_price: average(order.filled_value, order.filled),
+            avg_price: average(engine, &request.symbol, order.filled_value, order.filled as i64),
             fees: order.fees,
             reason: order.reason.clone(),
             placed_at: history.first().map_or(0, |event| event.at),
@@ -413,7 +432,7 @@ impl OrderView {
     }
 
     fn find(engine: &Engine, id: OrderId) -> Result<Self, Error> {
-        Ok(OrderView::new(engine.order(id)?, engine.order_history(id)))
+        Ok(OrderView::new(engine, engine.order(id)?))
     }
 }
 
@@ -443,7 +462,7 @@ async fn orders(
                     .orders(filter.account)
                     .filter(|order| !filter.open || order.status.is_open())
                     .take(limit)
-                    .map(|order| OrderView::new(order, engine.order_history(order.id)))
+                    .map(|order| OrderView::new(engine, order))
                     .collect(),
             )
         })
@@ -524,7 +543,7 @@ async fn chart(
     let view = desk
         .call(move |engine| {
             engine.account(account)?;
-            if !engine.quotes().any(|quote| quote.symbol == symbol) {
+            if !engine.is_listed(&symbol) {
                 return Err(Error::NotFound("symbol"));
             }
             let points = history.lock().expect("the history never panics").points(&symbol);
@@ -533,7 +552,7 @@ async fn chart(
             for order in engine.orders(account).filter(|order| order.request.symbol == symbol) {
                 let events = engine.order_history(order.id);
                 if order.status.is_open() {
-                    orders.push(OrderView::new(order, events));
+                    orders.push(OrderView::new(engine, order));
                 }
                 for recorded in events.iter().filter(|recorded| recorded.at >= since) {
                     if let Event::OrderFilled { qty, price, .. } = recorded.event {
@@ -593,15 +612,168 @@ async fn stop_bot(State(app): State<App>) -> ApiResult<Json<BotView>> {
     .await
 }
 
-// ---- Market and server ----
+// ---- Repos ----
 
-async fn quotes(State(desk): State<Desk>) -> ApiResult<Json<Vec<Quote>>> {
-    Ok(Json(desk.call(|engine| engine.quotes().cloned().collect()).await?))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenRepo {
+    account: AccountId,
+    direction: Direction,
+    symbol: String,
+    qty: Qty,
+    days: u32,
 }
 
-async fn close_session(State(desk): State<Desk>) -> ApiResult<Response> {
-    let expired = desk.call(|engine| engine.close_session()).await?;
-    Ok(Json(json!({ "expired": expired })).into_response())
+#[derive(Deserialize)]
+struct AccountFilter {
+    account: AccountId,
+}
+
+#[derive(Serialize)]
+struct RepoView {
+    #[serde(flatten)]
+    repo: Repo,
+    /// What has built up so far.
+    interest: Money,
+}
+
+impl RepoView {
+    fn list(engine: &Engine, account: AccountId) -> Result<Vec<RepoView>, Error> {
+        engine.account(account)?;
+        let view =
+            |repo: &Repo| RepoView { repo: repo.clone(), interest: repo.interest(engine.date()) };
+        Ok(engine.repos(account).map(view).collect())
+    }
+}
+
+async fn open_repo(State(desk): State<Desk>, body: Body<OpenRepo>) -> ApiResult<Response> {
+    let Json(body) = body?;
+    let id: RepoId = desk
+        .call(move |engine| {
+            engine.open_repo(body.account, body.direction, &body.symbol, body.qty, body.days)
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))).into_response())
+}
+
+async fn repos(
+    State(desk): State<Desk>,
+    filter: Result<Query<AccountFilter>, QueryRejection>,
+) -> ApiResult<Json<Vec<RepoView>>> {
+    let Query(AccountFilter { account }) = filter?;
+    Ok(Json(desk.call(move |engine| RepoView::list(engine, account)).await??))
+}
+
+// ---- Risk ----
+
+async fn activity(State(desk): State<Desk>, id: Id) -> ApiResult<Json<Vec<Recorded>>> {
+    let Path(id) = id?;
+    let list = desk
+        .call(move |engine| {
+            engine.account(id)?;
+            Ok::<_, Error>(engine.activity(id).iter().rev().take(DEFAULT_PAGE).cloned().collect())
+        })
+        .await??;
+    Ok(Json(list))
+}
+
+async fn risk(State(desk): State<Desk>, id: Id) -> ApiResult<Json<RiskReport>> {
+    let Path(id) = id?;
+    Ok(Json(desk.call(move |engine| scenario::report(engine, id)).await??))
+}
+
+async fn run_scenario(
+    State(desk): State<Desk>,
+    id: Id,
+    body: Body<Shock>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (Path(id), Json(shock)) = (id?, body?);
+    check_shock(&shock)?;
+    let profit = desk
+        .call(move |engine| {
+            engine.account(id)?;
+            Ok::<_, Error>(scenario::profit(engine, id, &View::of(engine), &shock))
+        })
+        .await??;
+    Ok(Json(json!({ "profit": profit })))
+}
+
+// ---- Market and server ----
+
+#[derive(Serialize)]
+struct MarketView {
+    date: Date,
+    rates: Rates,
+    instruments: Vec<InstrumentView>,
+}
+
+#[derive(Serialize)]
+struct InstrumentView {
+    #[serde(flatten)]
+    instrument: Instrument,
+    #[serde(flatten)]
+    quote: Prices,
+    /// Bond interest that a buyer pays on top of the price, for one bond.
+    accrued: Money,
+    /// Model estimates, for options and bonds.
+    volatility: Option<f64>,
+    greeks: Option<Greeks>,
+    bond: Option<BondFigures>,
+}
+
+#[derive(Serialize)]
+struct Prices {
+    bid: Price,
+    ask: Price,
+    bid_size: Qty,
+    ask_size: Qty,
+}
+
+async fn whole_market(State(desk): State<Desk>) -> ApiResult<Json<MarketView>> {
+    let view = desk
+        .call(|engine| {
+            let view = View::of(engine);
+            let instruments = engine
+                .market()
+                .map(|(instrument, quote)| {
+                    let Quote { bid, ask, bid_size, ask_size, .. } = *quote;
+                    let Theory { greeks, volatility, bond, .. } = view.theory(instrument);
+                    InstrumentView {
+                        instrument: instrument.clone(),
+                        quote: Prices { bid, ask, bid_size, ask_size },
+                        accrued: instrument.accrued(engine.date()),
+                        volatility,
+                        greeks,
+                        bond,
+                    }
+                })
+                .collect();
+            MarketView { date: engine.date(), rates: engine.rates().clone(), instruments }
+        })
+        .await?;
+    Ok(Json(view))
+}
+
+fn check_shock(shock: &Shock) -> ApiResult<()> {
+    if shock.is_reasonable() {
+        return Ok(());
+    }
+    let message = "moves can be from -90 to 200 percent, rates 1,000 basis points either way, \
+                   volatility 100 points and up to 365 days";
+    Err(ApiError::new(StatusCode::BAD_REQUEST, message))
+}
+
+/// Unlike a scenario, this really moves the market for everyone.
+async fn shock_market(State(desk): State<Desk>, body: Body<Shock>) -> ApiResult<Response> {
+    let Json(shock) = body?;
+    check_shock(&shock)?;
+    desk.call(move |engine| market::shock(engine, &shock)).await?;
+    Ok(Json(json!({ "status": "ok" })).into_response())
+}
+
+async fn end_day(State(desk): State<Desk>) -> ApiResult<Response> {
+    let date = desk.call(market::next_day).await??;
+    Ok(Json(json!({ "date": date })).into_response())
 }
 
 async fn health(State(desk): State<Desk>) -> ApiResult<Response> {

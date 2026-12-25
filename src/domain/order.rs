@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{AccountId, Money, Price, Qty};
+use super::{AccountId, Instrument, Money, Price, Qty, Quote, margin::Pending};
 
 pub type OrderId = u64;
 
@@ -9,6 +9,16 @@ pub type OrderId = u64;
 pub enum Side {
     Buy,
     Sell,
+}
+
+impl Side {
+    /// 1 for buying and -1 for selling.
+    pub fn sign(self) -> i64 {
+        match self {
+            Side::Buy => 1,
+            Side::Sell => -1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,14 +173,27 @@ impl Order {
 
     /// The fee for one more fill. Fees are worked out on the running total, so filling an order
     /// in many small pieces never costs more than filling it at once.
-    pub(super) fn next_fee(&self, value: Money, fee_bps: u32) -> Money {
-        (self.filled_value + value).fee(fee_bps) - self.fees
+    pub(super) fn next_fee(&self, instrument: &Instrument, value: Money, qty: Qty) -> Money {
+        instrument.fee.total(self.filled_value + value, self.filled + qty) - self.fees
     }
 
-    /// The most cash the rest of this order can still cost at `price`.
-    pub(super) fn cash_needed(&self, qty: Qty, price: Price, fee_bps: u32) -> Money {
-        let value = price.notional(qty - self.filled);
-        value + self.next_fee(value, fee_bps)
+    /// What could still trade if the order had this quantity and pricing.
+    pub(super) fn pending(
+        &self,
+        instrument: &Instrument,
+        quote: &Quote,
+        qty: Qty,
+        pricing: Pricing,
+    ) -> Pending {
+        let side = self.request.side;
+        let price = match pricing {
+            Pricing::Market => quote.price_for(side),
+            Pricing::Limit(limit) => limit,
+            Pricing::Stop { stop, limit } => limit.unwrap_or(stop),
+        };
+        let qty = qty - self.filled;
+        let fee = self.next_fee(instrument, instrument.value(price, qty as i64), qty);
+        Pending { side, qty, price, fee }
     }
 }
 
