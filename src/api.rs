@@ -20,9 +20,10 @@ use crate::{
     bot::{Bot, SharedBot},
     desk::{Desk, Stopped},
     domain::{
-        AccountId, AccountSummary, Amendment, Engine, Error, Limits, Money, Order, OrderId,
+        AccountId, AccountSummary, Amendment, Engine, Error, Event, Limits, Money, Order, OrderId,
         OrderRequest, Price, Pricing, Qty, Quote, Recorded, Side, Status, TimeInForce,
     },
+    market::{Point, SharedHistory},
 };
 
 const DEFAULT_PAGE: usize = 50;
@@ -32,14 +33,17 @@ const MAX_PAGE: usize = 500;
 struct App {
     desk: Desk,
     bot: SharedBot,
+    history: SharedHistory,
 }
 
-pub fn router(desk: Desk, bot: SharedBot) -> Router {
+pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
     Router::new()
         .route("/", get(|| async { Html(include_str!("../static/index.html")) }))
+        .route("/chart.js", get(|| async { script(include_str!("../static/chart.js")) }))
         .route("/health", get(health))
         .route("/api/quotes", get(quotes))
         .route("/api/session/close", post(close_session))
+        .route("/api/chart", get(chart))
         .route("/api/bot", get(bot_status))
         .route("/api/bot/start", post(start_bot))
         .route("/api/bot/stop", post(stop_bot))
@@ -51,7 +55,11 @@ pub fn router(desk: Desk, bot: SharedBot) -> Router {
         .route("/api/orders/{id}", get(order).patch(amend))
         .route("/api/orders/{id}/cancel", post(cancel))
         .layer(middleware::from_fn(same_origin))
-        .with_state(App { desk, bot })
+        .with_state(App { desk, bot, history })
+}
+
+fn script(source: &'static str) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], source)
 }
 
 /// Stops other websites open in the trader's browser from sending orders to this server.
@@ -482,6 +490,65 @@ async fn cancel(State(desk): State<Desk>, id: Id) -> ApiResult<Json<OrderView>> 
     Ok(Json(order))
 }
 
+// ---- Chart ----
+
+#[derive(Deserialize)]
+struct ChartFilter {
+    account: AccountId,
+    symbol: String,
+}
+
+/// Recent prices of one symbol, with the account's trades and open orders to draw on top.
+#[derive(Serialize)]
+struct ChartView {
+    symbol: String,
+    points: Vec<Point>,
+    trades: Vec<TradeView>,
+    orders: Vec<OrderView>,
+}
+
+#[derive(Serialize)]
+struct TradeView {
+    order: OrderId,
+    at: u64,
+    side: Side,
+    qty: Qty,
+    price: Price,
+}
+
+async fn chart(
+    State(App { desk, history, .. }): State<App>,
+    filter: Result<Query<ChartFilter>, QueryRejection>,
+) -> ApiResult<Json<ChartView>> {
+    let Query(ChartFilter { account, symbol }) = filter?;
+    let view = desk
+        .call(move |engine| {
+            engine.account(account)?;
+            if !engine.quotes().any(|quote| quote.symbol == symbol) {
+                return Err(Error::NotFound("symbol"));
+            }
+            let points = history.lock().expect("the history never panics").points(&symbol);
+            let since = points.first().map_or(u64::MAX, |point| point.at);
+            let (mut trades, mut orders) = (Vec::new(), Vec::new());
+            for order in engine.orders(account).filter(|order| order.request.symbol == symbol) {
+                let events = engine.order_history(order.id);
+                if order.status.is_open() {
+                    orders.push(OrderView::new(order, events));
+                }
+                for recorded in events.iter().filter(|recorded| recorded.at >= since) {
+                    if let Event::OrderFilled { qty, price, .. } = recorded.event {
+                        let (at, side) = (recorded.at, order.request.side);
+                        trades.push(TradeView { order: order.id, at, side, qty, price });
+                    }
+                }
+            }
+            trades.sort_by_key(|trade| (trade.at, trade.order));
+            Ok(ChartView { symbol, points, trades, orders })
+        })
+        .await??;
+    Ok(Json(view))
+}
+
 // ---- Trading bot ----
 
 #[derive(Serialize)]
@@ -497,7 +564,7 @@ async fn with_bot(
     app: App,
     work: impl FnOnce(&mut Bot, &mut Engine) -> Result<(), Error> + Send + 'static,
 ) -> ApiResult<Json<BotView>> {
-    let App { desk, bot } = app;
+    let App { desk, bot, .. } = app;
     let view = desk
         .call(move |engine| {
             let mut bot = bot.lock().expect("the bot never panics");

@@ -1,6 +1,12 @@
 //! A simulated market. The companies are made up, and prices wander at random.
 
-use std::time::Duration;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use serde::Serialize;
 
 use crate::{
     bot::SharedBot,
@@ -16,6 +22,43 @@ const LISTINGS: [(&str, &str, i64); 6] = [
     ("QNTM", "Quantum Foundry", 128_55),
     ("VRDE", "Verde Foods", 23_60),
 ];
+
+/// How many prices to remember for charts: 15 minutes, at one a second.
+const REMEMBERED: usize = 900;
+
+/// Recent prices, for charts. They are not saved, so charts start empty after a restart.
+#[derive(Debug, Default)]
+pub struct History {
+    points: HashMap<String, VecDeque<Point>>,
+}
+
+/// Only ever locked on the engine thread, so nothing waits for it.
+pub type SharedHistory = Arc<Mutex<History>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Point {
+    pub at: u64,
+    /// Midway between the bid and the ask.
+    pub price: Price,
+}
+
+impl History {
+    pub fn record(&mut self, engine: &Engine) {
+        for quote in engine.quotes() {
+            let points = self.points.entry(quote.symbol.clone()).or_default();
+            let price = Price::from_cents((quote.bid.cents() + quote.ask.cents()) / 2);
+            points.push_back(Point { at: engine.time(), price });
+            if points.len() > REMEMBERED {
+                points.pop_front();
+            }
+        }
+    }
+
+    /// The prices of one symbol, oldest first.
+    pub fn points(&self, symbol: &str) -> Vec<Point> {
+        self.points.get(symbol).into_iter().flatten().copied().collect()
+    }
+}
 
 fn quote_around(symbol: &str, name: &str, mid: i64) -> Quote {
     let half_spread = (mid / 5_000).max(1);
@@ -54,14 +97,15 @@ pub fn tick(engine: &mut Engine) {
     }
 }
 
-pub async fn run(desk: Desk, bot: SharedBot, every: Duration) {
+pub async fn run(desk: Desk, bot: SharedBot, history: SharedHistory, every: Duration) {
     let mut timer = tokio::time::interval(every);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
-        let bot = bot.clone();
+        let (bot, history) = (bot.clone(), history.clone());
         let next = desk.call(move |engine| {
             tick(engine);
+            history.lock().expect("the history never panics").record(engine);
             let mut bot = bot.lock().expect("the bot never panics");
             if let Err(error) = bot.on_quotes(engine) {
                 eprintln!("the trading bot was stopped: {error}");

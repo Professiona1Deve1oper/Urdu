@@ -82,6 +82,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}` | Cash, profit and positions |
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
 | `GET /api/quotes` | Current prices |
+| `GET /api/chart?account=1&symbol=NOVA` | The last 15 minutes of prices, with your trades and open orders |
 | `GET /api/bot`, `POST /api/bot/start`, `.../stop` | See, start or stop the trading bot |
 | `POST /api/session/close` | End the day and expire day orders |
 

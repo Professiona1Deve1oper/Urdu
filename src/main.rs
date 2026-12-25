@@ -6,7 +6,7 @@ use urdu::{
     desk::Desk,
     domain::{Engine, Limits, Money},
     journal::Journal,
-    market,
+    market::{self, SharedHistory},
 };
 
 #[tokio::main]
@@ -21,11 +21,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let desk = Desk::start(Journal::open(&path)?)?;
     desk.call(prepare).await??;
     let bot = SharedBot::default();
-    tokio::spawn(market::run(desk.clone(), bot.clone(), Duration::from_secs(1)));
+    let history = SharedHistory::default();
+    let every = Duration::from_secs(1);
+    tokio::spawn(market::run(desk.clone(), bot.clone(), history.clone(), every));
 
     let listener = tokio::net::TcpListener::bind(address).await?;
     println!("Urdu is running at http://{}", listener.local_addr()?);
-    axum::serve(listener, api::router(desk, bot))
+    axum::serve(listener, api::router(desk, bot, history))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

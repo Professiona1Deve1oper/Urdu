@@ -16,6 +16,9 @@
     --sell: light-dark(#b23a26, #f08a72);
     --on-side: light-dark(#ffffff, #14171a);
     --focus: light-dark(#2557c7, #8db1ff);
+    --line-1: light-dark(#2f66d8, #5f8df0);
+    --mark-buy: light-dark(#0f9a74, #1f9d80);
+    --mark-sell: light-dark(#b8391f, #d9634a);
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
@@ -71,6 +74,26 @@
   #halted { margin: 0; padding: 9px 20px; background: var(--sell); color: var(--on-side); font-weight: 600; }
   .bot { padding: 12px 14px; }
   .bot p { margin: 0 0 8px; }
+  .chart { position: relative; }
+  .chart svg { display: block; touch-action: pan-y; }
+  .chart text { fill: var(--quiet); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .chart .end { fill: var(--text); font-weight: 600; }
+  .chart .halo { paint-order: stroke; stroke: var(--panel); stroke-width: 4px; }
+  .chart .grid { stroke: var(--line); }
+  .chart .hair { stroke: var(--quiet); }
+  .chart .reference { stroke: var(--quiet); stroke-width: 1.5; stroke-dasharray: 6 4; }
+  .chart .series { fill: none; stroke: var(--line-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .dot { fill: var(--line-1); stroke: var(--panel); stroke-width: 2; }
+  .chart .mark { stroke: var(--panel); stroke-width: 2; paint-order: stroke; }
+  .up-mark { fill: var(--mark-buy); }
+  .down-mark { fill: var(--mark-sell); }
+  .readout { position: absolute; top: 8px; display: grid; padding: 6px 9px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; pointer-events: none; white-space: nowrap; font-size: 13px; }
+  .readout span { color: var(--quiet); }
+  .key { display: flex; gap: 14px; color: var(--quiet); font-size: 13px; }
+  .key svg { vertical-align: -1px; margin-right: 4px; }
+  .pad { padding: 10px 14px; }
+  details summary { cursor: pointer; color: var(--quiet); font-size: 13px; }
+  details .scroll { max-height: 260px; overflow: auto; }
   .small { padding: 2px 8px; font-size: 13px; }
   dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 18px; width: min(560px, 92vw); }
   dialog::backdrop { background: rgb(0 0 0 / .45); }
@@ -136,6 +159,18 @@
   <div class="column">
     <section><dl class="totals" id="totals"></dl></section>
     <section>
+      <div class="head"><h2 id="chart-title">Price</h2>
+        <span class="key">
+          <span><svg width="12" height="11" aria-hidden="true"><path class="up-mark" d="M6,0 l6,11 h-12 z"/></svg>You bought</span>
+          <span><svg width="12" height="11" aria-hidden="true"><path class="down-mark" d="M6,11 l6,-11 h-12 z"/></svg>You sold</span>
+        </span>
+      </div>
+      <div class="pad">
+        <div id="chart"></div>
+        <details id="chart-table"><summary>Show as a table</summary><div class="scroll" id="chart-rows"></div></details>
+      </div>
+    </section>
+    <section>
       <div class="head"><h2>Positions</h2></div>
       <div class="scroll" id="positions"></div>
     </section>
@@ -159,6 +194,7 @@
   <p id="details-message" class="down" role="status"></p>
   <div class="buttons"><button id="close-details">Close</button></div>
 </dialog>
+<script src="/chart.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const ticket = $('ticket');
@@ -213,7 +249,7 @@ function showQuotes(quotes) {
   if (rows.children.length !== quotes.length) {
     rows.replaceChildren(...quotes.map((q) => {
       const pick = (side) => button('', 'price ' + (side === 'buy' ? 'buy' : 'sell'), () => fillTicket(q.symbol, side));
-      const row = el('tr', '', el('td', '', q.symbol), el('td', 'n', pick('sell')), el('td', 'n', pick('buy')), el('td', 'n quiet'));
+      const row = el('tr', '', el('td', '', button(q.symbol, 'price', () => chartSymbol(q.symbol))), el('td', 'n', pick('sell')), el('td', 'n', pick('buy')), el('td', 'n quiet'));
       row.title = q.name;
       return row;
     }));
@@ -231,12 +267,46 @@ function showQuotes(quotes) {
 
 function fillTicket(symbol, side) {
   const quote = showQuotes.latest.find((q) => q.symbol === symbol);
-  ticket.symbol.value = symbol;
+  chartSymbol(symbol);
   ticket.side.value = side;
   ticket.limit_price.value = side === 'buy' ? quote.ask : quote.bid;
   updateTicket();
   ticket.qty.focus();
 }
+
+function chartSymbol(symbol) {
+  ticket.symbol.value = symbol;
+  $('chart').chartState = undefined;
+  refresh();
+}
+
+function showChart({ symbol, points, trades, orders }) {
+  const name = showQuotes.latest.find((q) => q.symbol === symbol)?.name;
+  $('chart-title').textContent = `${symbol} · ${name}`;
+  const now = Number(points.at(-1)?.price);
+  const lines = orders
+    .map((o) => (isWaiting(o) ? ['Stop', o.stop_price] : ['Limit', o.limit_price]))
+    // A line far from the price would squash the chart flat. The orders table still shows it.
+    .filter(([, price]) => price && Math.abs(price / now - 1) < 0.02)
+    .map(([kind, price]) => ({ y: Number(price), text: `${kind} ${amount(price)}` }));
+  const describeTrade = (t) => `${t.side === 'buy' ? 'Bought' : 'Sold'} ${shares(t.qty)} at ${amount(t.price)}`;
+  lineChart($('chart'), {
+    label: `${symbol} price`,
+    points: points.map((p) => ({ x: p.at, y: Number(p.price), text: amount(p.price) })),
+    marks: trades.map((t) => ({ x: Math.min(t.at, points.at(-1).at), y: Number(t.price), up: t.side === 'buy', text: describeTrade(t) })),
+    lines, xTicks: timeTicks, xText: (x) => clock(x), yText: (y) => y.toFixed(2),
+  });
+  if (!$('chart-table').open) return;
+  const minutes = points.filter((p, i) => i === points.length - 1 || Math.floor(p.at / 60_000) !== Math.floor(points[i + 1].at / 60_000));
+  const rows = [
+    ...minutes.map((p) => [p.at, `Price ${amount(p.price)}`]),
+    ...trades.map((t) => [t.at, describeTrade(t)]),
+    ...lines.map((line) => [points.at(-1).at, `Open order: ${line.text}`]),
+  ].sort((a, b) => b[0] - a[0]);
+  table('chart-rows', ['Time', 'What'], rows.map(([at, text]) => el('tr', '', el('td', '', clock(at)), el('td', '', text))), 'No prices yet.');
+}
+ticket.symbol.onchange = () => chartSymbol(ticket.symbol.value);
+$('chart-table').ontoggle = () => refresh();
 
 function showAccount(a) {
   const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
@@ -435,9 +505,12 @@ async function refresh() {
       api('GET', '/quotes'), api('GET', '/bot'), api('GET', '/accounts/' + wanted),
       api('GET', `/orders?account=${wanted}&open=${$('filter').value}`),
     ]);
-    if (wanted !== account) return;
+    const symbol = ticket.symbol.value || quotes[0].symbol;
+    const chart = await api('GET', `/chart?account=${wanted}&symbol=${symbol}`);
+    if (wanted !== account || (ticket.symbol.value || symbol) !== symbol) return;
     showQuotes(quotes);
     showBot(bot);
+    showChart(chart);
     showAccount(summary);
     showOrders(orders);
     document.title = 'Urdu';

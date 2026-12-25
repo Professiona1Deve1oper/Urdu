@@ -16,11 +16,15 @@ use urdu::{
     desk::Desk,
     domain::{Limits, Money},
     journal::Journal,
-    market,
+    market::{self, SharedHistory},
 };
 
 fn start(path: &Path) -> Router {
-    api::router(Desk::start(Journal::open(path).unwrap()).unwrap(), SharedBot::default())
+    api::router(
+        Desk::start(Journal::open(path).unwrap()).unwrap(),
+        SharedBot::default(),
+        SharedHistory::default(),
+    )
 }
 
 async fn start_new(path: &Path) -> Router {
@@ -31,7 +35,7 @@ async fn start_new(path: &Path) -> Router {
     })
     .await
     .unwrap();
-    api::router(desk, SharedBot::default())
+    api::router(desk, SharedBot::default(), SharedHistory::default())
 }
 
 async fn send(app: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -121,6 +125,42 @@ async fn the_bot_starts_and_stops_with_an_account_of_its_own() {
         assert_eq!(bot["running"], false);
     }
     assert_eq!(get(&app, "/api/accounts").await.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_chart_shows_prices_trades_and_open_orders() {
+    let folder = tempfile::tempdir().unwrap();
+    let desk = Desk::start(Journal::open(&folder.path().join("urdu.db")).unwrap()).unwrap();
+    let history = SharedHistory::default();
+    let recorder = history.clone();
+    desk.call(move |engine| {
+        market::list_companies(engine);
+        engine.open_account("Test", Money::from_cents(100_000_00), Limits::default()).unwrap();
+        for _ in 0..1_000 {
+            market::tick(engine);
+            recorder.lock().unwrap().record(engine);
+        }
+    })
+    .await
+    .unwrap();
+    let app = api::router(desk, SharedBot::default(), history);
+
+    let market = json!({
+        "account": 1, "client_order_id": "m", "symbol": "NOVA", "side": "buy",
+        "type": "market", "qty": 5
+    });
+    send(&app, "POST", "/api/orders", market).await;
+    send(&app, "POST", "/api/orders", limit_order("open", 1, "1.00")).await;
+
+    let chart = get(&app, "/api/chart?account=1&symbol=NOVA").await;
+    assert_eq!(chart["points"].as_array().unwrap().len(), 900);
+    let trade = &chart["trades"][0];
+    assert_eq!((&trade["side"], &trade["qty"]), (&json!("buy"), &json!(5)));
+    assert_eq!(chart["orders"][0]["limit_price"], "1.00");
+    let other = get(&app, "/api/chart?account=1&symbol=HELX").await;
+    assert_eq!((&other["trades"], &other["orders"]), (&json!([]), &json!([])));
+    let (status, _) = send(&app, "GET", "/api/chart?account=1&symbol=NOPE", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

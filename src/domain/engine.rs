@@ -167,6 +167,10 @@ impl Engine {
         self.now = now;
     }
 
+    pub fn time(&self) -> u64 {
+        self.now
+    }
+
     /// Hands over the events recorded since the last call, so they can be saved.
     pub fn take_unsaved(&mut self) -> Vec<Recorded> {
         std::mem::take(&mut self.unsaved)
