@@ -20,15 +20,52 @@ const MAX_FEE_BPS: u32 = 1_000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    AccountOpened { account: AccountId, name: String, deposit: Money, limits: Limits },
-    TradingHalted { account: AccountId, reason: String },
-    TradingResumed { account: AccountId },
-    OrderAccepted { order: OrderId, request: OrderRequest },
-    OrderRejected { order: OrderId, request: OrderRequest, reason: String },
-    OrderAmended { order: OrderId, qty: Qty, pricing: Pricing },
-    OrderFilled { order: OrderId, qty: Qty, price: Price, fee: Money },
-    OrderCanceled { order: OrderId, reason: String },
-    OrderExpired { order: OrderId, reason: String },
+    AccountOpened {
+        account: AccountId,
+        name: String,
+        deposit: Money,
+        limits: Limits,
+    },
+    TradingHalted {
+        account: AccountId,
+        reason: String,
+    },
+    TradingResumed {
+        account: AccountId,
+    },
+    OrderAccepted {
+        order: OrderId,
+        request: OrderRequest,
+    },
+    OrderRejected {
+        order: OrderId,
+        request: OrderRequest,
+        reason: String,
+    },
+    OrderAmended {
+        order: OrderId,
+        qty: Qty,
+        pricing: Pricing,
+    },
+    /// The market price reached the order's stop price.
+    OrderTriggered {
+        order: OrderId,
+        price: Price,
+    },
+    OrderFilled {
+        order: OrderId,
+        qty: Qty,
+        price: Price,
+        fee: Money,
+    },
+    OrderCanceled {
+        order: OrderId,
+        reason: String,
+    },
+    OrderExpired {
+        order: OrderId,
+        reason: String,
+    },
 }
 
 impl Event {
@@ -37,6 +74,7 @@ impl Event {
             Event::OrderAccepted { order, .. }
             | Event::OrderRejected { order, .. }
             | Event::OrderAmended { order, .. }
+            | Event::OrderTriggered { order, .. }
             | Event::OrderFilled { order, .. }
             | Event::OrderCanceled { order, .. }
             | Event::OrderExpired { order, .. } => Some(*order),
@@ -66,6 +104,15 @@ pub enum Error {
     Conflict(String),
     #[error(transparent)]
     Rejected(#[from] Rejection),
+}
+
+/// Changes to a working order. Anything left out stays as it is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Amendment {
+    /// The new total quantity, including what is already filled.
+    pub qty: Option<Qty>,
+    pub limit: Option<Price>,
+    pub stop: Option<Price>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,9 +235,12 @@ impl Engine {
         if request.qty == 0 {
             return invalid("the quantity must be at least 1");
         }
-        validate_pricing(request.pricing)?;
+        validate_pricing(request.side, request.pricing)?;
         if request.pricing == Pricing::Market && request.time_in_force.can_rest() {
             return invalid("a market order trades immediately, so use ioc or fok");
+        }
+        if request.pricing.stop().is_some() && !request.time_in_force.can_rest() {
+            return invalid("a stop order has to wait, so use day or gtc");
         }
         let account = self.account(request.account)?;
         let quote = self.quotes.get(&request.symbol).ok_or(Error::NotFound("symbol"))?;
@@ -228,17 +278,25 @@ impl Engine {
         Ok(())
     }
 
-    /// Changes the total quantity or limit price of a working order. It has to pass risk again;
-    /// if it fails, the order stays exactly as it was.
-    pub fn amend(
-        &mut self,
-        id: OrderId,
-        qty: Option<Qty>,
-        limit: Option<Price>,
-    ) -> Result<(), Error> {
+    /// Changes a working order. It has to pass risk again; if it fails, the order stays exactly
+    /// as it was.
+    pub fn amend(&mut self, id: OrderId, change: Amendment) -> Result<(), Error> {
         let order = self.open_order(id)?;
-        let qty = qty.unwrap_or(order.qty);
-        let pricing = limit.map_or(order.pricing, Pricing::Limit);
+        let qty = change.qty.unwrap_or(order.qty);
+        let pricing = match order.pricing {
+            Pricing::Stop { stop, limit } => {
+                Pricing::Stop { stop: change.stop.unwrap_or(stop), limit: change.limit.or(limit) }
+            }
+            _ if change.stop.is_some() && order.is_triggered() => {
+                return conflict("the stop price was already reached");
+            }
+            _ if change.stop.is_some() => return invalid("this order has no stop price"),
+            Pricing::Limit(limit) => Pricing::Limit(change.limit.unwrap_or(limit)),
+            Pricing::Market if change.limit.is_some() => {
+                return invalid("this order trades at the market price");
+            }
+            Pricing::Market => Pricing::Market,
+        };
         if (qty, pricing) == (order.qty, order.pricing) {
             return Ok(());
         }
@@ -249,7 +307,7 @@ impl Engine {
                 order.filled
             ));
         }
-        validate_pricing(pricing)?;
+        validate_pricing(order.request.side, pricing)?;
         let request = &order.request;
         let account = self.account(request.account)?;
         let quote = self.quotes.get(&request.symbol).ok_or(Error::NotFound("symbol"))?;
@@ -280,26 +338,31 @@ impl Engine {
 
     // ---- Market ----
 
-    /// Takes a new quote and fills the working orders it reaches, best price first and then
-    /// oldest first.
+    /// Takes a new quote and triggers the stop orders it reaches. Then it fills the orders that can
+    /// trade, best price first and then oldest first.
     pub fn update_quote(&mut self, quote: Quote) -> Result<(), Error> {
         if quote.bid.cents() <= 0 || quote.ask <= quote.bid || quote.ask > Price::MAX {
             return invalid("a quote needs 0 < bid < ask");
         }
-        let symbol = quote.symbol.clone();
-        let mut reached: Vec<&Order> = self
-            .open_by_symbol
-            .get(&symbol)
-            .into_iter()
-            .flatten()
+        let open = |engine: &Engine| -> Vec<OrderId> {
+            engine.open_by_symbol.get(&quote.symbol).into_iter().flatten().copied().collect()
+        };
+        for order in open(self) {
+            let price = quote.price_for(self.orders[&order].request.side);
+            if self.orders[&order].is_triggered_by(price) {
+                self.record(Event::OrderTriggered { order, price });
+            }
+        }
+
+        let mut reached: Vec<&Order> = open(self)
+            .iter()
             .map(|id| &self.orders[id])
             .filter(|order| order.is_marketable_at(quote.price_for(order.request.side)))
             .collect();
         reached.sort_by_key(|order| {
-            let limit = match order.pricing {
-                Pricing::Limit(limit) => limit.cents(),
-                Pricing::Market => 0,
-            };
+            // Only triggered sell stops can wait without a limit. They take any price, so they
+            // go first.
+            let limit = order.pricing.limit().map_or(0, Price::cents);
             let best_first = match order.request.side {
                 Side::Buy => -limit,
                 Side::Sell => limit,
@@ -308,7 +371,7 @@ impl Engine {
         });
         let reached: Vec<OrderId> = reached.into_iter().map(|order| order.id).collect();
 
-        self.quotes.insert(symbol, quote);
+        self.quotes.insert(quote.symbol.clone(), quote);
         for id in reached {
             self.trade(id);
         }
@@ -365,7 +428,7 @@ impl Engine {
     }
 
     /// An account's orders, newest first.
-    pub fn orders(&self, account: AccountId) -> impl Iterator<Item = &Order> {
+    pub fn orders(&self, account: AccountId) -> impl ExactSizeIterator<Item = &Order> {
         let ids = self.by_account.get(&account).map_or(&[][..], Vec::as_slice);
         ids.iter().rev().map(|id| &self.orders[id])
     }
@@ -433,8 +496,9 @@ impl Engine {
             }
             let order = &self.orders[id];
             let same_symbol = order.request.symbol == symbol;
-            match (order.request.side, order.pricing) {
-                (Side::Buy, Pricing::Limit(limit)) => {
+            // A waiting buy always has a limit, so the most it can cost is known.
+            match (order.request.side, order.pricing.limit()) {
+                (Side::Buy, Some(limit)) => {
                     reserved.cash += order.cash_needed(order.qty, limit, fee_bps);
                     if same_symbol {
                         reserved.buying += order.remaining();
@@ -496,6 +560,12 @@ impl Engine {
                 }
                 order.qty = *qty;
                 order.pricing = *pricing;
+                order.stop = pricing.stop().or(order.stop);
+            }
+            Event::OrderTriggered { order, .. } => {
+                let order = self.order_mut(*order);
+                order.pricing = order.pricing.triggered();
+                order.priority = recorded.seq;
             }
             Event::OrderFilled { order: id, qty, price, fee } => {
                 let order = self.order_mut(*id);
@@ -549,10 +619,21 @@ impl Engine {
     }
 }
 
-fn validate_pricing(pricing: Pricing) -> Result<(), Error> {
-    match pricing {
-        Pricing::Limit(price) if price.cents() <= 0 || price > Price::MAX => {
-            invalid(format!("the limit price must be between 0.01 and {}", Price::MAX))
+fn validate_pricing(side: Side, pricing: Pricing) -> Result<(), Error> {
+    for price in [pricing.limit(), pricing.stop()].into_iter().flatten() {
+        if price.cents() <= 0 || price > Price::MAX {
+            return invalid(format!("prices must be between 0.01 and {}", Price::MAX));
+        }
+    }
+    match (side, pricing) {
+        (Side::Buy, Pricing::Stop { limit: None, .. }) => {
+            invalid("a stop order to buy needs a limit price, so its cost is known")
+        }
+        (Side::Buy, Pricing::Stop { stop, limit: Some(limit) }) if limit < stop => {
+            invalid("to buy, the limit price cannot be below the stop price")
+        }
+        (Side::Sell, Pricing::Stop { stop, limit: Some(limit) }) if limit > stop => {
+            invalid("to sell, the limit price cannot be above the stop price")
         }
         _ => Ok(()),
     }

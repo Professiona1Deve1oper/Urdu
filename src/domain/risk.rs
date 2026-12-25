@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-use super::{Account, Money, Order, Price, Pricing, Qty, Quote, Side};
+use super::{Account, Money, Order, Price, Pricing, Qty, Quote, Side, order::is_past_stop};
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum Rejection {
@@ -12,8 +12,10 @@ pub enum Rejection {
     OrderQty { qty: Qty, limit: Qty },
     #[error("order value {value} is over the limit of {limit}")]
     OrderValue { value: Money, limit: Money },
-    #[error("limit price {price} is too far from the market price of {market}")]
-    PriceBand { price: Price, market: Price },
+    #[error("limit price {price} is too far from the {basis} price of {reference}")]
+    PriceBand { price: Price, basis: &'static str, reference: Price },
+    #[error("the market price of {market} is already past the stop price of {stop}")]
+    StopPassed { stop: Price, market: Price },
     #[error("this could take the position to {position} shares, over the limit of {limit}")]
     PositionLimit { position: Qty, limit: Qty },
     #[error("not enough cash: this needs {needed} and {available} is available")]
@@ -43,9 +45,11 @@ pub(super) fn check(
     let limits = &account.limits;
     let side = order.request.side;
     let market = quote.price_for(side);
-    let price = match pricing {
-        Pricing::Market => market,
-        Pricing::Limit(limit) => limit,
+    // The worst price it can trade at, and the price it will be compared with.
+    let (price, basis, reference) = match pricing {
+        Pricing::Market => (market, "market", market),
+        Pricing::Limit(limit) => (limit, "market", market),
+        Pricing::Stop { stop, limit } => (limit.unwrap_or(stop), "stop", stop),
     };
 
     if let Some(reason) = &account.halted {
@@ -63,8 +67,12 @@ pub(super) fn check(
     if value > limits.max_order_value {
         return Err(Rejection::OrderValue { value, limit: limits.max_order_value });
     }
-    if is_outside_band(side, price, market, limits.price_band_bps) {
-        return Err(Rejection::PriceBand { price, market });
+    if is_outside_band(side, price, reference, limits.price_band_bps) {
+        return Err(Rejection::PriceBand { price, basis, reference });
+    }
+    // It would trade at once, which is not what anyone placing a stop order expects.
+    if let Some(stop) = pricing.stop().filter(|&stop| is_past_stop(side, stop, market)) {
+        return Err(Rejection::StopPassed { stop, market });
     }
 
     let open_qty = qty - order.filled;

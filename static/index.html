@@ -64,6 +64,7 @@
   .submit { padding: 9px; font-weight: 600; color: var(--on-side); background: var(--buy); border-color: var(--buy); }
   .submit.selling { background: var(--sell); border-color: var(--sell); }
   #message { min-height: 1.45em; margin: 0; }
+  #hint { margin: 0; font-size: 13px; }
   #halted { margin: 0; padding: 9px 20px; background: var(--sell); color: var(--on-side); font-weight: 600; }
   .small { padding: 2px 8px; font-size: 13px; }
   dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 18px; width: min(560px, 92vw); }
@@ -104,7 +105,8 @@
         </div>
         <label>Symbol<select name="symbol"></select></label>
         <label>Quantity<input name="qty" type="number" min="1" step="1" value="10" required></label>
-        <label>Type<select name="type"><option value="limit">Limit</option><option value="market">Market</option></select></label>
+        <label>Type<select name="type"><option value="limit">Limit</option><option value="market">Market</option><option value="stop">Stop</option><option value="stop_limit">Stop with limit</option></select></label>
+        <label>Stop price<input name="stop_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
         <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
         <label class="wide">Time in force<select name="time_in_force">
           <option value="day">Day: until the session closes</option>
@@ -112,6 +114,7 @@
           <option value="ioc">Immediate or cancel the rest</option>
           <option value="fok">Fill completely or cancel</option>
         </select></label>
+        <p id="hint" class="wide quiet"></p>
         <button class="submit wide">Buy</button>
         <p id="message" class="wide" role="status"></p>
       </form>
@@ -137,6 +140,7 @@
   <form id="amend">
     <label>Quantity<input name="qty" type="number" min="1" step="1" required></label>
     <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
+    <label>Stop price<input name="stop_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
     <div class="buttons wide"><button>Save changes</button></div>
   </form>
   <p id="details-message" class="down" role="status"></p>
@@ -243,28 +247,40 @@ function showAccount(a) {
     'No positions yet. Your first filled buy order will show up here.');
 }
 
+const isWaiting = (order) => isOpen(order) && order.stop_price && !order.triggered;
+function priceOf(order) {
+  const limit = order.limit_price ? amount(order.limit_price) : 'Market';
+  return order.stop_price ? `${limit}, stop ${amount(order.stop_price)}` : limit;
+}
+
 function showOrders(orders) {
   // Rebuilding the table would drop keyboard focus, so only do it when something changed.
   const now = JSON.stringify(orders);
   if (showOrders.shown === now) return;
   showOrders.shown = now;
-  table('orders', ['Order', 'Side', 'Symbol', '#Filled', '#Limit', '#Average price', 'Status', '', ''],
+  table('orders', ['Order', 'Side', 'Symbol', '#Filled', '#Price', '#Average price', 'Status', '', ''],
     orders.map((o) => el('tr', '',
       el('td', '', button('#' + o.id, 'small', () => showDetails(o.id))),
       el('td', o.side, o.side === 'buy' ? 'Buy' : 'Sell'), el('td', '', o.symbol),
-      el('td', 'n', `${shares(o.filled)} of ${shares(o.qty)}`), el('td', 'n', o.limit_price ? amount(o.limit_price) : 'Market'),
-      el('td', 'n', o.avg_price ? amount(o.avg_price) : '–'), el('td', '', STATUS[o.status]),
+      el('td', 'n', `${shares(o.filled)} of ${shares(o.qty)}`), el('td', 'n', priceOf(o)),
+      el('td', 'n', o.avg_price ? amount(o.avg_price) : '–'), el('td', '', isWaiting(o) ? 'Waiting for stop' : STATUS[o.status]),
       el('td', 'reason', o.reason || ''),
       el('td', 'n', isOpen(o) ? button('Cancel', 'small', () => act(() => api('POST', `/orders/${o.id}/cancel`))) : ''))),
     'No orders to show.');
 }
 
 function describe({ event: e }) {
-  const at = (pricing) => (pricing === 'market' ? 'at the market price' : `at ${pricing.limit} or better`);
+  const at = (pricing) => {
+    if (pricing === 'market') return 'at the market price';
+    if (pricing.limit) return `at ${pricing.limit} or better`;
+    const { stop, limit } = pricing.stop;
+    return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
+  };
   switch (e.type) {
     case 'order_accepted': return `Accepted: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}`;
     case 'order_rejected': return `Rejected: ${e.reason}`;
     case 'order_amended': return `Changed to ${shares(e.qty)} shares ${at(e.pricing)}`;
+    case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
     case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, fee ${e.fee}`;
     case 'order_canceled': return `Canceled: ${e.reason}`;
     case 'order_expired': return `Expired: ${e.reason}`;
@@ -280,11 +296,19 @@ async function showDetails(id) {
   const amend = $('amend');
   amend.hidden = !isOpen(order);
   amend.qty.value = order.qty;
-  amend.limit_price.value = order.limit_price || '';
+  // Only prices that can still be changed are shown.
+  for (const [name, usable] of [['limit_price', order.limit_price], ['stop_price', isWaiting(order)]]) {
+    amend[name].value = order[name] || '';
+    amend[name].disabled = !usable;
+    amend[name].parentElement.hidden = !usable;
+  }
   amend.onsubmit = async (event) => {
     event.preventDefault();
     try {
-      await api('PATCH', '/orders/' + id, { qty: Number(amend.qty.value), limit_price: amend.limit_price.value });
+      await api('PATCH', '/orders/' + id, {
+        qty: Number(amend.qty.value),
+        ...prices(amend),
+      });
       await Promise.all([showDetails(id), refresh()]);
     } catch (error) {
       $('details-message').textContent = error.message;
@@ -307,12 +331,30 @@ async function act(action) {
   await refresh();
 }
 
+// The price fields that apply to this kind of order.
+function prices(form) {
+  const used = ['limit_price', 'stop_price'].filter((name) => !form[name].disabled);
+  return Object.fromEntries(used.map((name) => [name, form[name].value]));
+}
+
 function updateTicket() {
-  const market = ticket.type.value === 'market';
   const selling = ticket.side.value === 'sell';
-  ticket.limit_price.disabled = market;
-  for (const option of ticket.time_in_force.options) option.disabled = market && ['day', 'gtc'].includes(option.value);
-  if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = 'ioc';
+  const stopOnly = [...ticket.type.options].find((option) => option.value === 'stop');
+  stopOnly.disabled = !selling;
+  if (!selling && ticket.type.value === 'stop') ticket.type.value = 'stop_limit';
+  const type = ticket.type.value;
+  const stops = type.startsWith('stop');
+  ticket.limit_price.disabled = type === 'market' || type === 'stop';
+  ticket.stop_price.disabled = !stops;
+  for (const option of ticket.time_in_force.options) {
+    const waits = ['day', 'gtc'].includes(option.value);
+    option.disabled = type === 'market' ? waits : stops && !waits;
+  }
+  if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = stops ? 'gtc' : 'ioc';
+  $('hint').hidden = !stops;
+  $('hint').textContent = selling
+    ? 'Sells once the bid falls to the stop price. Use it to limit a loss.'
+    : 'Buys once the ask rises to the stop price, and never above the limit.';
   const submit = ticket.querySelector('.submit');
   submit.textContent = selling ? 'Sell' : 'Buy';
   submit.classList.toggle('selling', selling);
@@ -323,15 +365,15 @@ ticket.onsubmit = async (event) => {
   event.preventDefault();
   const submit = ticket.querySelector('.submit');
   submit.disabled = true;
-  const market = ticket.type.value === 'market';
   try {
     const order = await api('POST', '/orders', {
       account, client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
       type: ticket.type.value, qty: Number(ticket.qty.value), time_in_force: ticket.time_in_force.value,
-      ...(!market && { limit_price: ticket.limit_price.value }),
+      ...prices(ticket),
     });
     const failed = order.status === 'rejected';
-    say(`Order #${order.id}: ${STATUS[order.status].toLowerCase()}${order.reason ? ', ' + order.reason : ''}`, failed ? 'down' : '');
+    const status = isWaiting(order) ? `waiting for ${order.stop_price}` : STATUS[order.status].toLowerCase();
+    say(`Order #${order.id}: ${status}${order.reason ? ', ' + order.reason : ''}`, failed ? 'down' : '');
     clientOrderId = crypto.randomUUID();
   } catch (error) {
     // After a lost connection the id stays the same, so trying again cannot place it twice.

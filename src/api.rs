@@ -19,8 +19,8 @@ use serde_json::json;
 use crate::{
     desk::{Desk, Stopped},
     domain::{
-        AccountId, AccountSummary, Error, Limits, Money, Order, OrderId, OrderRequest, Price,
-        Pricing, Qty, Quote, Recorded, Side, Status, TimeInForce,
+        AccountId, AccountSummary, Amendment, Error, Limits, Money, Order, OrderId, OrderRequest,
+        Price, Pricing, Qty, Quote, Recorded, Side, Status, TimeInForce,
     },
 };
 
@@ -264,6 +264,19 @@ async fn resume(State(desk): State<Desk>, id: Id) -> ApiResult<Json<AccountView>
 enum OrderType {
     Market,
     Limit,
+    Stop,
+    StopLimit,
+}
+
+impl From<Pricing> for OrderType {
+    fn from(pricing: Pricing) -> Self {
+        match pricing {
+            Pricing::Market => OrderType::Market,
+            Pricing::Limit(_) => OrderType::Limit,
+            Pricing::Stop { limit: None, .. } => OrderType::Stop,
+            Pricing::Stop { limit: Some(_), .. } => OrderType::StopLimit,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -276,7 +289,8 @@ struct PlaceOrder {
     r#type: OrderType,
     qty: Qty,
     limit_price: Option<Price>,
-    /// Day for limit orders and immediate-or-cancel for market orders, unless given.
+    stop_price: Option<Price>,
+    /// Immediate-or-cancel for market orders and day for all others, unless given.
     time_in_force: Option<TimeInForce>,
 }
 
@@ -285,11 +299,21 @@ impl TryFrom<PlaceOrder> for OrderRequest {
 
     fn try_from(body: PlaceOrder) -> ApiResult<Self> {
         let bad = |message| Err(ApiError::new(StatusCode::BAD_REQUEST, message));
-        let (pricing, usual) = match (body.r#type, body.limit_price) {
-            (OrderType::Market, None) => (Pricing::Market, TimeInForce::Ioc),
-            (OrderType::Limit, Some(price)) => (Pricing::Limit(price), TimeInForce::Day),
-            (OrderType::Market, Some(_)) => return bad("a market order has no limit_price"),
-            (OrderType::Limit, None) => return bad("a limit order needs a limit_price"),
+        let pricing = match (body.r#type, body.limit_price, body.stop_price) {
+            (OrderType::Market, None, None) => Pricing::Market,
+            (OrderType::Limit, Some(limit), None) => Pricing::Limit(limit),
+            (OrderType::Stop, None, Some(stop)) => Pricing::Stop { stop, limit: None },
+            (OrderType::StopLimit, limit @ Some(_), Some(stop)) => Pricing::Stop { stop, limit },
+            (OrderType::Market, ..) => return bad("a market order has no prices"),
+            (OrderType::Limit, ..) => return bad("a limit order needs only a limit_price"),
+            (OrderType::Stop, ..) => return bad("a stop order needs only a stop_price"),
+            (OrderType::StopLimit, ..) => {
+                return bad("a stop_limit order needs a stop_price and a limit_price");
+            }
+        };
+        let usual = match pricing {
+            Pricing::Market => TimeInForce::Ioc,
+            _ => TimeInForce::Day,
         };
         Ok(OrderRequest {
             account: body.account,
@@ -308,6 +332,7 @@ impl TryFrom<PlaceOrder> for OrderRequest {
 struct AmendOrder {
     qty: Option<Qty>,
     limit_price: Option<Price>,
+    stop_price: Option<Price>,
 }
 
 #[derive(Deserialize)]
@@ -329,6 +354,9 @@ struct OrderView {
     time_in_force: TimeInForce,
     qty: Qty,
     limit_price: Option<Price>,
+    stop_price: Option<Price>,
+    /// For stop orders: whether the stop price has been reached.
+    triggered: bool,
     status: Status,
     filled: Qty,
     avg_price: Option<String>,
@@ -343,20 +371,18 @@ struct OrderView {
 impl OrderView {
     fn new(order: &Order, history: &[Recorded]) -> Self {
         let request = &order.request;
-        let (r#type, limit_price) = match order.pricing {
-            Pricing::Market => (OrderType::Market, None),
-            Pricing::Limit(price) => (OrderType::Limit, Some(price)),
-        };
         OrderView {
             id: order.id,
             client_order_id: request.client_order_id.clone(),
             account: request.account,
             symbol: request.symbol.clone(),
             side: request.side,
-            r#type,
+            r#type: request.pricing.into(),
             time_in_force: request.time_in_force,
             qty: order.qty,
-            limit_price,
+            limit_price: order.pricing.limit(),
+            stop_price: order.stop,
+            triggered: order.is_triggered(),
             status: order.status,
             filled: order.filled,
             avg_price: average(order.filled_value, order.filled),
@@ -425,9 +451,10 @@ async fn amend(
     body: Body<AmendOrder>,
 ) -> ApiResult<Json<OrderView>> {
     let (Path(id), Json(body)) = (id?, body?);
+    let change = Amendment { qty: body.qty, limit: body.limit_price, stop: body.stop_price };
     let order = desk
         .call(move |engine| {
-            engine.amend(id, body.qty, body.limit_price)?;
+            engine.amend(id, change)?;
             OrderView::find(engine, id)
         })
         .await??;

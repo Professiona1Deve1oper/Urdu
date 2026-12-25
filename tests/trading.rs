@@ -12,6 +12,18 @@ fn price(text: &str) -> Price {
     text.parse().unwrap()
 }
 
+fn qty(qty: Qty) -> Amendment {
+    Amendment { qty: Some(qty), ..Amendment::default() }
+}
+
+fn limit(text: &str) -> Amendment {
+    Amendment { limit: Some(price(text)), ..Amendment::default() }
+}
+
+fn stop(text: &str) -> Amendment {
+    Amendment { stop: Some(price(text)), ..Amendment::default() }
+}
+
 struct Desk {
     engine: Engine,
     account: AccountId,
@@ -66,6 +78,12 @@ impl Desk {
 
     fn limit(&mut self, side: Side, qty: Qty, at: &str, tif: TimeInForce) -> OrderId {
         let request = self.request(side, qty, Pricing::Limit(price(at)), tif);
+        self.engine.place(request).unwrap().0
+    }
+
+    fn stop(&mut self, side: Side, qty: Qty, at: &str, limit: Option<&str>) -> OrderId {
+        let pricing = Pricing::Stop { stop: price(at), limit: limit.map(price) };
+        let request = self.request(side, qty, pricing, Gtc);
         self.engine.place(request).unwrap().0
     }
 
@@ -171,6 +189,94 @@ fn closing_the_session_expires_day_orders_only() {
     assert_eq!(desk.order(gtc).status, Status::New);
 }
 
+// ---- Stop orders ----
+
+#[test]
+fn a_sell_stop_waits_for_the_fall_then_sells_at_the_market() {
+    let mut desk = desk();
+    desk.market(Buy, 50);
+    let id = desk.stop(Sell, 50, "95.00", None);
+    desk.quote("95.01", "96.00", 100);
+    assert_eq!((desk.order(id).status, desk.order(id).is_triggered()), (Status::New, false));
+    // The price jumps past the stop, so it sells at the market price and not at the stop price.
+    desk.quote("90.00", "91.00", 30);
+    assert_eq!((desk.order(id).filled, desk.order(id).is_triggered()), (30, true));
+    // Once triggered it keeps selling, even if the price recovers.
+    desk.quote("97.00", "98.00", 30);
+    assert_eq!(desk.order(id).status, Status::Filled);
+    assert_eq!(desk.order(id).filled_value, money("4640"));
+}
+
+#[test]
+fn a_stop_limit_never_sells_below_its_limit() {
+    let mut desk = desk();
+    desk.market(Buy, 10);
+    let id = desk.stop(Sell, 10, "95.00", Some("94.00"));
+    desk.quote("90.00", "91.00", 100);
+    assert_eq!((desk.order(id).filled, desk.order(id).is_triggered()), (0, true));
+    desk.quote("94.00", "95.00", 100);
+    assert_eq!(desk.order(id).filled_value, money("940"));
+}
+
+#[test]
+fn a_buy_stop_reserves_its_limit_and_buys_on_the_rise() {
+    let mut desk = desk();
+    let id = desk.stop(Buy, 10, "105.00", Some("106.00"));
+    assert_eq!(desk.summary().reserved, money("1060"));
+    desk.quote("103.00", "104.99", 100);
+    assert_eq!(desk.order(id).filled, 0);
+    desk.quote("104.00", "105.00", 100);
+    assert_eq!(desk.order(id).filled_value, money("1050"));
+    assert_eq!(desk.summary().reserved, Money::ZERO);
+}
+
+#[test]
+fn stop_orders_that_make_no_sense_are_refused() {
+    let mut desk = desk();
+    desk.market(Buy, 10);
+    let passed = desk.stop(Sell, 10, "99.00", None);
+    desk.assert_rejected(passed, "already past the stop price of 99.00");
+    let far = desk.stop(Sell, 10, "90.00", Some("80.00"));
+    desk.assert_rejected(far, "too far from the stop price of 90.00");
+
+    let pricing =
+        |stop, limit: Option<&str>| Pricing::Stop { stop: price(stop), limit: limit.map(price) };
+    for (side, pricing, tif) in [
+        (Buy, pricing("105.00", None), Gtc),
+        (Buy, pricing("105.00", Some("104.00")), Gtc),
+        (Sell, pricing("95.00", Some("96.00")), Gtc),
+        (Sell, pricing("95.00", None), Ioc),
+    ] {
+        let request = desk.request(side, 1, pricing, tif);
+        assert!(matches!(desk.engine.place(request), Err(Error::Invalid(_))));
+    }
+}
+
+#[test]
+fn a_stop_price_can_be_moved_until_it_is_reached() {
+    let mut desk = desk();
+    desk.market(Buy, 10);
+    let id = desk.stop(Sell, 10, "90.00", None);
+    desk.engine.amend(id, stop("95.00")).unwrap();
+    assert!(matches!(desk.engine.amend(id, stop("99.00")), Err(Error::Rejected(_))));
+    assert_eq!(desk.order(id).stop, Some(price("95.00")));
+    desk.quote("94.00", "96.00", 4);
+    assert_eq!(desk.order(id).filled, 4);
+    assert!(matches!(desk.engine.amend(id, stop("80.00")), Err(Error::Conflict(_))));
+    assert!(matches!(desk.engine.amend(id, limit("95.00")), Err(Error::Invalid(_))));
+    desk.engine.amend(id, qty(8)).unwrap();
+    assert_eq!(desk.order(id).remaining(), 4);
+}
+
+#[test]
+fn shares_in_a_stop_order_cannot_be_sold_twice() {
+    let mut desk = desk();
+    desk.market(Buy, 10);
+    desk.stop(Sell, 10, "90.00", None);
+    let second = desk.market(Sell, 1);
+    desk.assert_rejected(second, "not enough shares");
+}
+
 // ---- Cancel and amend ----
 
 #[test]
@@ -189,7 +295,7 @@ fn canceling_releases_the_cash_and_only_works_once() {
 fn amending_to_a_marketable_price_trades() {
     let mut desk = desk();
     let id = desk.limit(Buy, 10, "95.00", Gtc);
-    desk.engine.amend(id, None, Some(price("100.00"))).unwrap();
+    desk.engine.amend(id, limit("100.00")).unwrap();
     assert_eq!(desk.order(id).status, Status::Filled);
 }
 
@@ -198,11 +304,11 @@ fn a_refused_amendment_leaves_the_order_unchanged() {
     let mut desk = desk();
     let id = desk.limit(Buy, 100, "90.00", Gtc);
     let before = desk.order(id).clone();
-    let result = desk.engine.amend(id, Some(112), None);
+    let result = desk.engine.amend(id, qty(112));
     assert!(matches!(result, Err(Error::Rejected(Rejection::Cash { .. }))), "{result:?}");
     assert_eq!(*desk.order(id), before);
     // The order's own reservation does not count against it.
-    desk.engine.amend(id, Some(111), None).unwrap();
+    desk.engine.amend(id, qty(111)).unwrap();
 }
 
 #[test]
@@ -211,18 +317,18 @@ fn an_amendment_cannot_go_below_what_is_filled() {
     desk.quote("9.00", "10.00", 40);
     let id = desk.limit(Buy, 100, "10.00", Gtc);
     assert_eq!(desk.order(id).filled, 40);
-    assert!(matches!(desk.engine.amend(id, Some(40), None), Err(Error::Invalid(_))));
-    desk.engine.amend(id, Some(41), None).unwrap();
+    assert!(matches!(desk.engine.amend(id, qty(40)), Err(Error::Invalid(_))));
+    desk.engine.amend(id, qty(41)).unwrap();
     assert_eq!(desk.order(id).remaining(), 1);
 }
 
 #[test]
 fn only_asking_for_less_keeps_the_place_in_the_queue() {
-    for (qty, expected) in [(9, (9, 1)), (11, (0, 10))] {
+    for (new_qty, expected) in [(9, (9, 1)), (11, (0, 10))] {
         let mut desk = desk();
         let first = desk.limit(Buy, 10, "95.00", Gtc);
         let second = desk.limit(Buy, 10, "95.00", Gtc);
-        desk.engine.amend(first, Some(qty), None).unwrap();
+        desk.engine.amend(first, qty(new_qty)).unwrap();
         desk.quote("93.00", "94.00", 10);
         assert_eq!((desk.order(first).filled, desk.order(second).filled), expected);
     }
@@ -364,17 +470,23 @@ fn the_books_always_balance() {
         let mut desk = desk_with(Limits { fee_bps: 37, ..Limits::default() });
         let mut journal = desk.engine.take_unsaved();
         let mut mid = 100_00;
-        let mut fills = 0;
+        let (mut fills, mut triggered) = (0, 0);
         for step in 0..1_500 {
             desk.engine.set_time(step);
             match random.u32(0..10) {
                 0..=3 => {
                     let side = if random.bool() { Buy } else { Sell };
                     let at = Price::from_cents(mid + random.i64(-300..=300));
-                    let (pricing, tif) = match random.u32(0..5) {
+                    let further = match side {
+                        Buy => Price::from_cents(at.cents() + 40),
+                        Sell => Price::from_cents(at.cents() - 40),
+                    };
+                    let (pricing, tif) = match random.u32(0..8) {
                         0 => (Pricing::Market, Ioc),
                         1 => (Pricing::Limit(at), Fok),
                         2 => (Pricing::Limit(at), Day),
+                        3 if side == Sell => (Pricing::Stop { stop: at, limit: None }, Gtc),
+                        3 | 4 => (Pricing::Stop { stop: at, limit: Some(further) }, Day),
                         _ => (Pricing::Limit(at), Gtc),
                     };
                     let request = desk.request(side, random.u64(1..=60), pricing, tif);
@@ -386,7 +498,14 @@ fn the_books_always_balance() {
                 5 if desk.placed > 0 => {
                     let id = random.u64(1..=desk.placed.into());
                     let at = Price::from_cents(mid + random.i64(-300..=300));
-                    let _ = desk.engine.amend(id, Some(random.u64(1..=80)), Some(at));
+                    let _ = desk.engine.amend(
+                        id,
+                        Amendment {
+                            qty: Some(random.u64(1..=80)),
+                            limit: random.bool().then_some(at),
+                            stop: random.bool().then_some(at),
+                        },
+                    );
                 }
                 6 if step % 50 == 0 => {
                     desk.engine.close_session();
@@ -418,8 +537,9 @@ fn the_books_always_balance() {
         for order in desk.engine.orders(desk.account) {
             assert!(order.filled <= order.qty);
             fills += u32::from(order.filled > 0);
+            triggered += u32::from(order.is_triggered());
         }
-        assert!(fills > 20, "seed {seed} barely traded");
+        assert!(fills > 20 && triggered > 5, "seed {seed} barely traded");
 
         // Replaying the journal gives the same accounts and orders.
         let replayed = Engine::replay(journal);

@@ -18,6 +18,35 @@ pub enum Pricing {
     Market,
     /// Trade at this price or better.
     Limit(Price),
+    /// Wait until the market reaches `stop`. Then trade at the limit, or at the market price if
+    /// there is none.
+    Stop { stop: Price, limit: Option<Price> },
+}
+
+impl Pricing {
+    pub fn limit(self) -> Option<Price> {
+        match self {
+            Pricing::Market => None,
+            Pricing::Limit(limit) => Some(limit),
+            Pricing::Stop { limit, .. } => limit,
+        }
+    }
+
+    pub fn stop(self) -> Option<Price> {
+        match self {
+            Pricing::Stop { stop, .. } => Some(stop),
+            _ => None,
+        }
+    }
+
+    /// What is left of a stop order's pricing once its stop price is reached.
+    pub(super) fn triggered(self) -> Pricing {
+        match self {
+            Pricing::Stop { limit: Some(limit), .. } => Pricing::Limit(limit),
+            Pricing::Stop { limit: None, .. } => Pricing::Market,
+            other => other,
+        }
+    }
 }
 
 /// What happens to the part of an order that cannot trade straight away.
@@ -77,7 +106,10 @@ pub struct Order {
     pub id: OrderId,
     pub request: OrderRequest,
     pub qty: Qty,
+    /// How it trades now. When a stop order triggers, this becomes a market or limit price.
     pub pricing: Pricing,
+    /// The stop price, which is kept after the order has triggered.
+    pub stop: Option<Price>,
     pub status: Status,
     pub filled: Qty,
     /// Total traded value of all fills.
@@ -95,6 +127,7 @@ impl Order {
             id,
             qty: request.qty,
             pricing: request.pricing,
+            stop: request.pricing.stop(),
             request,
             status: Status::New,
             filled: 0,
@@ -109,9 +142,20 @@ impl Order {
         self.qty - self.filled
     }
 
+    /// True for a stop order whose stop price has been reached.
+    pub fn is_triggered(&self) -> bool {
+        self.stop.is_some() && self.pricing.stop().is_none()
+    }
+
+    /// True if this is a waiting stop order and `price` reaches its stop.
+    pub(super) fn is_triggered_by(&self, price: Price) -> bool {
+        self.pricing.stop().is_some_and(|stop| is_past_stop(self.request.side, stop, price))
+    }
+
     pub fn is_marketable_at(&self, price: Price) -> bool {
         match (self.pricing, self.request.side) {
             (Pricing::Market, _) => true,
+            (Pricing::Stop { .. }, _) => false,
             (Pricing::Limit(limit), Side::Buy) => limit >= price,
             (Pricing::Limit(limit), Side::Sell) => limit <= price,
         }
@@ -127,5 +171,13 @@ impl Order {
     pub(super) fn cash_needed(&self, qty: Qty, price: Price, fee_bps: u32) -> Money {
         let value = price.notional(qty - self.filled);
         value + self.next_fee(value, fee_bps)
+    }
+}
+
+/// Sell stops trigger when the price falls to them, and buy stops when it rises to them.
+pub(super) fn is_past_stop(side: Side, stop: Price, price: Price) -> bool {
+    match side {
+        Side::Buy => price >= stop,
+        Side::Sell => price <= stop,
     }
 }

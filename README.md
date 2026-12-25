@@ -21,8 +21,19 @@ There are no logins, so keep it on your own computer. Anyone who can reach the s
 
 ## The rules
 
-**Orders.** An order is a market order or a limit order, and its time in force decides what happens
-to the part that cannot trade at once:
+**Orders.** There are four types:
+
+| | |
+|---|---|
+| `market` | Trades now at the market price |
+| `limit` | Trades at the limit price or better |
+| `stop` | Waits for the bid to fall to the stop price, then sells at the market price |
+| `stop_limit` | Waits for the stop price, then becomes a limit order |
+
+A stop order limits a loss but does not guarantee the price: if the market jumps past the stop, it
+sells at the lower price. A stop order to buy needs a limit, so its cost is known in advance.
+
+The time in force decides what happens to the part that cannot trade at once:
 
 | | |
 |---|---|
@@ -57,7 +68,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `POST /api/orders` | Place an order |
 | `GET /api/orders?account=1&open=true` | List orders, newest first |
 | `GET /api/orders/{id}` | One order with its full history |
-| `PATCH /api/orders/{id}` | Change `qty` or `limit_price` |
+| `PATCH /api/orders/{id}` | Change `qty`, `limit_price` or `stop_price` |
 | `POST /api/orders/{id}/cancel` | Cancel an order |
 | `GET /api/accounts`, `POST /api/accounts` | List or open accounts |
 | `GET /api/accounts/{id}` | Cash, profit and positions |
@@ -99,6 +110,7 @@ It ramps up to 50 virtual users and opens its own accounts.
 
 ## Not included
 
-Logins, short selling, margin, stop orders, a trading calendar (the session is closed by hand) and
+Logins, short selling, margin, linked orders (such as a profit target and a stop on the same
+shares), a trading calendar (the session is closed by hand) and
 connections to real brokers. All events stay in memory and are replayed at startup, so a very long
 history will make starting slower.
