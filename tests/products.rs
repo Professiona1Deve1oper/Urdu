@@ -413,6 +413,33 @@ fn a_payoff_shows_the_limits_and_break_evens() {
     assert!(strategy::held(&desk.engine, desk.account, "NOVA").is_err());
 }
 
+#[test]
+fn shares_are_sold_to_pay_for_a_covered_call() {
+    let mut desk = desk();
+    desk.engine = Engine::default();
+    desk.engine.start(date("2027-01-04")).unwrap();
+    desk.account = desk.engine.open_account("Small", money("10300"), Limits::default()).unwrap();
+    desk.stock();
+    let call = desk.option(Call, "100.00", "3.00", "3.10");
+    let parts = [("NOVA".to_owned(), 100), (call.clone(), -1)];
+    desk.engine.place_together(desk.account, "covered", &parts).unwrap();
+    desk.quote("NOVA", "120.00", "120.10");
+    while desk.engine.is_listed(&call) {
+        desk.engine.end_day();
+    }
+    let owed = desk.cash();
+    assert!(owed < Money::ZERO, "the call was paid in cash that was not there: {owed}");
+
+    desk.engine.enforce_margin();
+    let summary = desk.summary();
+    let left = summary.account.position_qty("NOVA");
+    assert!(summary.account.cash >= Money::ZERO, "{}", summary.account.cash);
+    assert!(summary.account.cash < money("300") && left > 50, "sold too much: {left} left");
+    // With the debt paid, nothing more is sold.
+    desk.engine.enforce_margin();
+    assert_eq!(desk.summary().account.position_qty("NOVA"), left);
+}
+
 // ---- Bonds ----
 
 #[test]

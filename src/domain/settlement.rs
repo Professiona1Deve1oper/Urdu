@@ -309,6 +309,7 @@ impl Engine {
                 })
                 .collect();
             if on_margin.is_empty() {
+                self.collect_debt(id);
                 continue;
             }
             let relief = self.hedge_relief(account, None, None).margin;
@@ -323,6 +324,39 @@ impl Engine {
             for (symbol, qty, _) in on_margin {
                 self.force_close(id, symbol, qty);
             }
+        }
+    }
+
+    /// Sells just enough of what an account owns to pay what it owes. That can happen when a call
+    /// that was covered by shares is paid out in cash.
+    fn collect_debt(&mut self, id: AccountId) {
+        let debt = -self.accounts[&id].cash;
+        if debt <= Money::ZERO {
+            return;
+        }
+        let owned: Vec<String> = self.accounts[&id]
+            .positions
+            .keys()
+            .filter(|symbol| self.is_listed(symbol) && self.closable(id, symbol, Side::Sell) > 0)
+            .cloned()
+            .collect();
+        if owned.is_empty() {
+            return;
+        }
+        self.record(Event::MarginCalled { account: id, shortfall: debt });
+        self.cancel_all(id, "margin call");
+        for symbol in owned {
+            let debt = -self.accounts[&id].cash;
+            if debt <= Money::ZERO {
+                return;
+            }
+            let instrument = &self.instruments[&symbol];
+            let price = self.quotes[&symbol].price_for(Side::Sell);
+            let one = instrument.value(price, 1).cents().max(1);
+            // One more than needed pays the fee.
+            let enough = (debt.cents() / one + 2) as Qty;
+            let qty = enough.min(self.closable(id, &symbol, Side::Sell));
+            self.force_close(id, symbol, qty as i64);
         }
     }
 

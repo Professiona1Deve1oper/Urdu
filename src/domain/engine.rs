@@ -490,7 +490,7 @@ impl Engine {
     }
 
     /// How much an order on this side could close. Bonds that back a repo cannot be sold.
-    fn closable(&self, account: AccountId, symbol: &str, side: Side) -> Qty {
+    pub(super) fn closable(&self, account: AccountId, symbol: &str, side: Side) -> Qty {
         let open = -self.accounts[&account].position_qty(symbol) * side.sign();
         let pledged = if side == Side::Sell { self.pledged(account, symbol) } else { 0 };
         (open - pledged as i64).max(0) as Qty

@@ -424,7 +424,7 @@ function describe({ event: e }) {
     case 'account_opened': return `Account opened with ${amount(e.deposit)}`;
     case 'trading_halted': return `Trading halted: ${e.reason}`;
     case 'trading_resumed': return 'Trading resumed';
-    case 'margin_called': return `Margin call: ${amount(e.shortfall)} short, so positions on margin are being closed`;
+    case 'margin_called': return `Margin call: ${amount(e.shortfall)} short, so positions are being closed`;
     case 'position_settled': return `${e.symbol} settled for the day at ${e.price}`;
     case 'position_expired': return `${e.symbol} ended and was paid out at ${e.price}`;
     case 'interest_paid': return `Interest on your cash: ${signed(e.amount)}`;

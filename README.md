@@ -119,7 +119,8 @@ account must still have enough. Orders that reduce risk are always allowed.
 
 **Margin.** Losses on margin count against your free money at once, and gains only once they are paid
 out. When losses have used up a quarter of the margin, the account gets a margin call: open orders are
-canceled and its positions on margin are closed.
+canceled and its positions on margin are closed. If it still owes money, just enough of what it owns is
+sold to pay the debt.
 
 A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
 an option covered by a bought one with the same expiry needs only what the pair can lose.
