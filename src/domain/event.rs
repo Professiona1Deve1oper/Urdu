@@ -47,6 +47,8 @@ pub enum Event {
     /// On cash that was left overnight. Negative if the account owed money instead.
     InterestPaid { account: AccountId, amount: Money },
     CouponPaid { account: AccountId, symbol: String, amount: Money },
+    /// The night's difference between a swap's fixed rate and the floating rate.
+    SwapInterestPaid { account: AccountId, symbol: String, floating_bps: i64, amount: Money },
     /// Negative for a short position, which owes the dividend.
     DividendPaid { account: AccountId, symbol: String, amount: Money },
 
@@ -81,6 +83,7 @@ impl Event {
             | Event::PositionExpired { account, .. }
             | Event::InterestPaid { account, .. }
             | Event::CouponPaid { account, .. }
+            | Event::SwapInterestPaid { account, .. }
             | Event::DividendPaid { account, .. }
             | Event::RepoClosed { account, .. } => Some(*account),
             Event::RepoOpened { repo } => Some(repo.account),

@@ -84,7 +84,7 @@ function tabs(target, list, onPick) {
 
 // ---- Market ----
 
-const PRODUCTS = [['stock', 'Stocks'], ['option', 'Options'], ['future', 'Futures'], ['bond', 'Bonds'], ['fx', 'Currencies']];
+const PRODUCTS = [['stock', 'Stocks'], ['option', 'Options'], ['future', 'Futures'], ['bond', 'Bonds'], ['swap', 'Swaps'], ['fx', 'Currencies']];
 const kindOf = (i) => i.product.type;
 const decimals = (i) => i.tick.split('.')[1].length;
 // Prices are shown with as many decimals as the product trades in. Averages get two more.
@@ -146,6 +146,7 @@ function showProducts() {
   $('chain').hidden = kind !== 'option' && kind !== 'strategy';
   $('market').hidden = kind === 'strategy';
   $('smile-box').hidden = kind !== 'option';
+  $('swap-note').hidden = kind !== 'swap';
   $('strategy').hidden = kind !== 'strategy';
   if (kind === 'strategy') return showStrategy();
   if (kind === 'option') return showChain();
@@ -164,10 +165,15 @@ function showProducts() {
     bond: [['Symbol', 'Bond', '#Bid', '#Ask', '#Yield', '#Duration', '#DV01', '#Interest so far'],
       (i) => [cell(i.name, 'quiet name'), ...quotes(i), cell(i.bond.yield_to_maturity.toFixed(3) + '%', 'n'),
         cell(i.bond.duration.toFixed(1), 'n'), cell(i.bond.dv01.toFixed(2), 'n'), cell(i.accrued, 'n')]],
+    swap: [['Symbol', 'Swap', 'Ends', '#Bid', '#Ask', '#Fixed rate', '#Floating rate', '#Market rate', '#DV01', '#Margin'],
+      (i) => [cell(i.name, 'quiet name'), cell(day(i.product.maturity), 'quiet'), ...quotes(i), cell(percent(i.product.fixed_bps / 100), 'n'),
+        cell(percent(floatingRate()), 'n'), cell(percent(i.swap.market_rate), 'n'), cell(i.swap.dv01.toFixed(2), 'n'), cell(estimate(marginOf(i)), 'n')]],
     fx: [['Pair', 'Name', '#Bid', '#Ask', '#On offer', '#Margin for 1,000'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i), cell(estimate(marginOf(i)), 'n')]],
   }[kind];
   table('market', headings, list.map((i) => el('tr', '', cell(nameOf(i)), ...row(i))), 'Nothing trades here now.');
 }
+const percent = (rate) => rate.toFixed(2) + '%';
+const floatingRate = () => market.rates.curve[0].rate;
 const marginOf = (i) => (i.ask * i.multiplier * i.product.margin_bps) / 10_000;
 
 function showChain() {
@@ -428,6 +434,7 @@ function describe({ event: e }) {
     case 'position_settled': return `${e.symbol} settled for the day at ${e.price}`;
     case 'position_expired': return `${e.symbol} ended and was paid out at ${e.price}`;
     case 'interest_paid': return `Interest on your cash: ${signed(e.amount)}`;
+    case 'swap_interest_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'charged' : 'paid'} interest, with the floating rate at ${percent(e.floating_bps / 100)}: ${signed(e.amount)}`;
     case 'coupon_paid': return `${e.symbol} paid ${amount(e.amount)} interest`;
     case 'dividend_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'dividend owed on your short position' : 'paid a dividend'}: ${signed(e.amount)}`;
     case 'repo_opened': return `Repo #${e.repo.id}: ${e.repo.direction === 'borrow' ? 'borrowed' : 'lent'} ${amount(e.repo.cash)} until ${day(e.repo.end)} against ${shares(e.repo.qty)} ${e.repo.symbol}`;
@@ -539,13 +546,18 @@ function explain(i, selling) {
   const at = Number((!ticket.limit_price.disabled && ticket.limit_price.value) || (selling ? i.bid : i.ask));
   const value = estimate(at * i.multiplier * qty);
   const units = {
-    stock: 'shares', option: 'contracts of 100 shares', bond: 'bonds of 1,000', fx: `lots of 1,000 ${i.product.base}`,
+    stock: 'shares', option: 'contracts of 100 shares', bond: 'bonds of 1,000', swap: 'swaps on 100,000', fx: `lots of 1,000 ${i.product.base}`,
     future: `contracts of ${shares(i.multiplier)} times the price`,
   }[kindOf(i)];
   const held = JSON.parse($('positions').dataset.held || '{}')[i.symbol] || 0;
   let text = `${shares(qty)} ${qty === 1 ? units.replace(/^(\w+)s\b/, '$1') : units}, worth about ${value}.`;
+  if (kindOf(i) === 'swap') {
+    const [fixed, floating] = [i.product.fixed_bps / 100, floatingRate()];
+    const night = ((fixed - floating) / 100 / 365) * 100_000 * qty * (selling ? -1 : 1);
+    text = `You ${selling ? 'pay' : 'receive'} ${percent(fixed)} fixed and ${selling ? 'receive' : 'pay'} the floating rate, ${percent(floating)} now, on ${shares(qty * 100_000)}. That is about ${profitText(night)} a night. You gain if rates ${selling ? 'rise' : 'fall'}.`;
+  }
   if (kindOf(i) === 'bond') text += ` Built-up interest of ${i.accrued} a bond is added.`;
-  if (i.product.margin_bps) text += ` Only ${i.product.margin_bps / 100}% of that is set aside as margin.`;
+  if (i.product.margin_bps) text += ` Only ${estimate(marginOf(i) * qty)} is set aside as margin.`;
   else if (selling && qty > Math.max(held, 0) && kindOf(i) !== 'bond') text += ' You would be selling short, which needs margin.';
   return text;
 }

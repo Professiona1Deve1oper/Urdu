@@ -844,7 +844,9 @@ impl Engine {
                 let side = if qty > 0 { Side::Sell } else { Side::Buy };
                 self.settle(*account, symbol, side, qty.unsigned_abs(), *price);
             }
-            Event::InterestPaid { account, amount } | Event::CouponPaid { account, amount, .. } => {
+            Event::InterestPaid { account, amount }
+            | Event::SwapInterestPaid { account, amount, .. }
+            | Event::CouponPaid { account, amount, .. } => {
                 let account = self.account_mut(*account);
                 account.cash += *amount;
                 account.interest += *amount;
@@ -964,6 +966,10 @@ fn validate_entry(side: Side, entry: Price, exit: Exit) -> Result<(), Error> {
 /// The product of an instrument decides whether it can back a repo.
 pub(super) fn is_bond(instrument: &Instrument) -> bool {
     matches!(instrument.product, Product::Bond { .. })
+}
+
+pub(super) fn is_swap(instrument: &Instrument) -> bool {
+    matches!(instrument.product, Product::Swap { .. })
 }
 
 pub(super) fn invalid<T>(message: impl Into<String>) -> Result<T, Error> {

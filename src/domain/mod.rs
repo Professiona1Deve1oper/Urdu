@@ -18,7 +18,10 @@ pub use account::{Account, Limits, Position};
 pub use date::Date;
 pub use engine::{Amendment, Engine, Error};
 pub use event::{Event, Recorded};
-pub use instrument::{BOND_FACE, BOND_MULTIPLIER, Fee, Instrument, OptionKind, Product};
+pub use instrument::{
+    BOND_FACE, BOND_MULTIPLIER, Fee, Instrument, OptionKind, Product, SWAP_MULTIPLIER,
+    SWAP_NOTIONAL,
+};
 pub use money::{Money, Price};
 pub use order::{Exit, Order, OrderId, OrderRequest, Pricing, Side, Status, TimeInForce};
 pub use quote::{CurvePoint, Quote, Rates, RepoRate};

@@ -3,7 +3,7 @@
 use super::{
     AccountId, Date, Direction, Engine, Error, Event, Money, OptionKind, OrderRequest, Price,
     Pricing, Product, Qty, Quote, Rejection, Repo, RepoId, RepoRate, Side, Statement, TimeInForce,
-    engine::{conflict, invalid, is_bond},
+    engine::{conflict, invalid, is_bond, is_swap},
 };
 
 /// An account is closed out when it has lost this share of its margin, in basis points.
@@ -76,6 +76,13 @@ impl Engine {
                 self.record(Event::InterestPaid { account, amount });
             }
         }
+        if let Some(floating_bps) = self.floating_bps() {
+            for (account, symbol) in self.holdings(is_swap) {
+                let one = self.instruments[&symbol].swap_interest(floating_bps, today, next);
+                let amount = one.times(self.accounts[&account].position_qty(&symbol));
+                self.record(Event::SwapInterestPaid { account, symbol, floating_bps, amount });
+            }
+        }
         for (account, symbol) in self.holdings(is_bond) {
             let bond = &self.instruments[&symbol];
             let amount = bond.coupon().times(self.accounts[&account].position_qty(&symbol));
@@ -111,10 +118,15 @@ impl Engine {
         Ok(())
     }
 
+    /// The shortest rate of the yield curve, which floating payments follow.
+    fn floating_bps(&self) -> Option<i64> {
+        self.rates.curve.first().map(|point| (point.rate * 100.0).round() as i64)
+    }
+
     /// Cash earns a little less than the shortest rate of the yield curve, and debt costs more.
     /// Money from shares sold short does not count, because it secures the borrowed shares.
     fn cash_interest(&self, account: AccountId, days: Qty) -> Money {
-        let Some(point) = self.rates.curve.first() else {
+        let Some(rate_bps) = self.floating_bps() else {
             return Money::ZERO;
         };
         let account = &self.accounts[&account];
@@ -130,7 +142,6 @@ impl Engine {
             })
             .sum();
         let base = account.cash - secured;
-        let rate_bps = (point.rate * 100.0).round() as i64;
         let (bps, sign) = match base >= Money::ZERO {
             true => (rate_bps - DEPOSIT_DISCOUNT_BPS, 1),
             false => (rate_bps + LOAN_MARKUP_BPS, -1),

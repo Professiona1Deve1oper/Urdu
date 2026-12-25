@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::{
-    domain::{AccountId, Engine, Error, Instrument, Money, Product},
+    domain::{AccountId, Date, Engine, Error, Instrument, Money, Product},
     market::{Shock, View, dividends_between},
-    pricing::Greeks,
+    pricing::{self, Greeks},
 };
 
 /// How many possible nights to look at.
@@ -185,6 +185,16 @@ impl Portfolio {
         }
     }
 
+    /// What one swap pays until a date if the floating rate stays where it is.
+    fn swap_interest(&self, instrument: &Instrument, until: Date) -> f64 {
+        let Product::Swap { fixed_bps, maturity, .. } = instrument.product else {
+            return 0.0;
+        };
+        let years = self.view.date.years_until(until.min(maturity)).max(0.0);
+        let floating = pricing::rate_at(&self.view.curve, 0.0);
+        (f64::from(fixed_bps) / 100.0 - floating) * years * instrument.multiplier as f64
+    }
+
     /// What everything is worth in a market, with what was paid out on the way there.
     fn value(&self, market: &View) -> f64 {
         let value = |(instrument, qty): &(Instrument, i64)| {
@@ -202,7 +212,8 @@ impl Portfolio {
                 * (market.theory(instrument).price * instrument.multiplier as f64
                     + dollars(instrument.accrued(market.date))
                     + coupons * dollars(instrument.coupon())
-                    + dividends)
+                    + dividends
+                    + self.swap_interest(instrument, market.date))
         };
         self.positions.iter().map(value).sum()
     }

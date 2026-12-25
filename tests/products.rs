@@ -210,6 +210,86 @@ fn a_dividend_moves_value_from_the_share_to_cash() {
     assert_eq!(market::next_dividend("NOVA", desk.engine.date()).unwrap().date, date("2027-05-10"));
 }
 
+// ---- Swaps ----
+
+fn swap(desk: &mut Desk, maturity: &str) {
+    let maturity = date(maturity);
+    let product = Product::Swap { fixed_bps: 400, maturity, margin_bps: 200 };
+    desk.list("SWAP", "0.01", SWAP_MULTIPLIER, product);
+    desk.quote("SWAP", "99.99", "100.01");
+    floating(desk, 4.5);
+}
+
+fn floating(desk: &mut Desk, rate: f64) {
+    let curve = vec![CurvePoint { years: 0.25, rate }];
+    desk.engine.update_rates(Rates { curve, repo: Vec::new() });
+}
+
+/// What the swap paid, without the interest on cash.
+fn swap_payments(desk: &Desk) -> Vec<Money> {
+    let paid = |recorded: &Recorded| match &recorded.event {
+        Event::SwapInterestPaid { amount, .. } => Some(*amount),
+        _ => None,
+    };
+    desk.engine.activity(desk.account).iter().filter_map(paid).collect()
+}
+
+#[test]
+fn a_swap_pays_the_difference_between_the_rates_every_night() {
+    for (side, sign) in [(Buy, 1), (Sell, -1)] {
+        let mut desk = desk();
+        swap(&mut desk, "2027-01-12");
+        let cash = desk.cash();
+        desk.trade("SWAP", side, 3);
+        assert_eq!(desk.cash(), cash, "nothing is paid up front");
+
+        // From Monday to Tuesday: 4% less 4.5% on 300,000 for a day.
+        desk.engine.end_day();
+        assert_eq!(swap_payments(&desk), [money("-4.08").times(sign)]);
+        // The floating rate falls, so now the buyer earns. A weekend counts as three days.
+        floating(&mut desk, 3.0);
+        for _ in 0..4 {
+            desk.engine.end_day();
+        }
+        assert_eq!(desk.engine.date(), date("2027-01-11"));
+        assert_eq!(swap_payments(&desk)[4], money("24.63").times(sign));
+
+        desk.engine.end_day();
+        let summary = desk.summary();
+        assert!(!desk.engine.is_listed("SWAP") && summary.positions.is_empty());
+        assert_eq!(swap_payments(&desk).len(), 6);
+        // It ends at 100: the buyer paid 100.01, and the seller got 99.99.
+        assert_eq!(summary.realized, money("-30"));
+    }
+}
+
+#[test]
+fn a_swap_hedges_a_bond_against_rising_rates() {
+    let mut desk = full_market("1000000");
+    desk.trade("GOV-JAN37", Buy, 100);
+    let rise = market::Shock { rates: 100.0, ..market::Shock::default() };
+    let alone = portfolio(&desk).profit(&rise);
+    assert!(alone < -7_000.0, "{alone}");
+    desk.trade("SWAP-JAN37", Sell, 1);
+    let hedged = portfolio(&desk).profit(&rise);
+    assert!(hedged.abs() < -alone / 20.0, "{hedged} is not much less than {alone}");
+}
+
+#[test]
+fn the_risk_report_expects_the_interest_that_a_swap_pays() {
+    let mut desk = full_market("1000000");
+    desk.trade("SWAP-JAN57", Sell, 5);
+    let tomorrow = market::Shock { days: 1, ..market::Shock::default() };
+    let quiet = portfolio(&desk).profit(&tomorrow);
+    let floating = desk.engine.rates().curve[0].rate;
+    let interest = (floating - 4.5) / 100.0 / 365.0 * 500_000.0;
+    // The price moves a little too, as the end comes closer.
+    assert!((quiet - interest).abs() < 6.0, "{quiet}, and the interest is {interest}");
+    desk.engine.end_day();
+    let paid = swap_payments(&desk)[0].cents() as f64 / 100.0;
+    assert!((paid - interest).abs() < 0.1, "{paid} is not {interest}");
+}
+
 // ---- Futures and currencies ----
 
 #[test]
@@ -683,6 +763,7 @@ fn the_books_balance_across_all_products() {
         "position_settled",
         "repo_closed",
         "repo_opened",
+        "swap_interest_paid",
     ] {
         assert!(seen.contains(kind), "{kind} never happened: {seen:?}");
     }

@@ -1,7 +1,7 @@
 # Urdu
 
-An order management system for **paper trading** in stocks, options, futures, bonds, currencies and
-repos, written in Rust with Axum. The money is simulated, the companies are made up, and nothing
+An order management system for **paper trading** in stocks, options, futures, bonds, swaps,
+currencies and repos, written in Rust with Axum. The money is simulated, the companies are made up, and nothing
 connects to a real broker or market.
 
 ## Run it
@@ -20,7 +20,7 @@ Then open <http://localhost:8080>. You start with one account holding 1,000,000.
 
 There are no logins, so keep it on your own computer. Anyone who can reach the server can trade.
 
-New to this? The [learning guide](docs/guide.md) has ten short lessons to try, with the code behind
+New to this? The [learning guide](docs/guide.md) has eleven short lessons to try, with the code behind
 each one.
 
 ## The products
@@ -31,11 +31,12 @@ each one.
 | Option | A contract on 100 shares | The full price. Selling one you do not own sets aside margin |
 | Future | A contract on the stock index, a 10-year note or oil | Only margin, 2.5% to 10% of the value |
 | Bond | 1,000 of face value, priced per 100 | The price, plus the interest built up since the last coupon |
+| Swap | A contract to exchange interest on 100,000 | Only margin, 1% to 7% of the value |
 | Currency pair | 1,000 euros, pounds or Australian dollars | Only margin, 5% of the value |
 | Repo | A loan backed by bonds | Interest, for 1, 7 or 30 days |
 
 **Yield curve.** It shows the interest rate for each length of loan, and it moves all the time. Bonds,
-futures and options are priced from it, so bonds fall when rates rise.
+swaps, futures and options are priced from it, so bonds fall when rates rise.
 
 **Stocks.** Four of the six pay a dividend every three months, to whoever held the share the day before.
 The share price drops by the same amount. If you sold the share short, you owe the dividend.
@@ -53,21 +54,27 @@ chart what you already hold.
 Company bonds pay more than government bonds, for the risk of lending to a company. DV01 is how many
 dollars one bond loses when rates rise by 0.01%.
 
+**Swaps.** One side pays a fixed interest rate and the other the floating rate, which is the shortest
+rate of the yield curve. Buying a swap means you receive the fixed rate, so you gain when rates fall.
+Selling means you pay it, so you gain when they rise. That makes selling a swap a hedge for a bond. Only
+the difference is paid, every night. Real swaps pay every few months, but also settle their value daily,
+so it comes to nearly the same. There are swaps of 2, 5, 10 and 30 years, and each ends at a price of 100.
+
 **Repos.** You can borrow cash against bonds you own. You receive a little less than they are worth
 (the haircut, 2% to 12%) and cannot sell them until the loan is paid back. If the cash is not there on
 the last day, the loan is renewed for another day. You can also lend cash and earn interest. Borrowing
 is limited to 3 times what the account is worth.
 
 **The calendar.** The first day is 4 January 2027, and a day lasts until you press **End day**. Then
-day orders expire, futures and currencies pay their profit or loss in cash, expired contracts pay out,
-coupons and interest on cash are paid, repos end, and the date moves to the next business day. New contracts replace
-expired ones. Prices also move overnight, so a day can start with a jump. The performance tab shows
+day orders expire, futures, swaps and currencies pay their profit or loss in cash, expired contracts
+pay out, interest is paid, repos end, and the date moves to the next business day. New contracts
+replace expired ones. Prices also move overnight, so a day can start with a jump. The performance tab shows
 how the account has done day by day.
 
 **Risk.** The risk tab estimates what you would gain or lose if one thing moved, or on a day like a
 stock market crash. For each stock it adds up your shares and options into one number of shares, and
-fills in the order that would hedge them. You can estimate a scenario of your own, or really make it happen. It also plays
-through 1,000 possible nights to show how much you could lose by tomorrow (value at risk).
+fills in the order that would hedge them. You can estimate a scenario of your own, or really make it
+happen. It also plays through 1,000 possible nights to show how much you could lose by tomorrow (value at risk).
 
 ## The rules
 

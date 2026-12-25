@@ -1,7 +1,7 @@
 //! How much of an account's money its positions and open orders tie up.
 //!
-//! What is paid for in full ties up its price and nothing more. Short positions, futures and
-//! currencies tie up margin, and their losses count at once while their gains do not. An order is
+//! What is paid for in full ties up its price and nothing more. Short positions, futures,
+//! swaps and currencies tie up margin, and their losses count at once while their gains do not. An order is
 //! checked as if it had filled at its worst price.
 
 use super::{Date, Instrument, Money, OptionKind, Position, Price, Product, Qty, Quote, Side};
@@ -43,9 +43,9 @@ impl Terms<'_> {
     pub fn margin(&self, qty: i64) -> Money {
         let value = self.instrument.value(self.quote.closing_price(qty), qty.abs());
         match &self.instrument.product {
-            Product::Future { margin_bps, .. } | Product::Fx { margin_bps, .. } => {
-                value.bps(*margin_bps)
-            }
+            Product::Future { margin_bps, .. }
+            | Product::Fx { margin_bps, .. }
+            | Product::Swap { margin_bps, .. } => value.bps(*margin_bps),
             _ if qty >= 0 => Money::ZERO,
             Product::Stock => value.bps(SHORT_STOCK_BPS),
             Product::Bond { .. } => value.bps(SHORT_BOND_BPS),

@@ -25,7 +25,7 @@ use crate::{
         RepoId, Side, Status, TimeInForce,
     },
     export,
-    market::{self, BondFigures, Dividend, Point, SharedHistory, Shock, Theory, View},
+    market::{self, BondFigures, Dividend, Point, SharedHistory, Shock, SwapFigures, Theory, View},
     performance::{self, Performance},
     pricing::Greeks,
     scenario::{Portfolio, RiskReport},
@@ -859,10 +859,11 @@ struct InstrumentView {
     /// Bond interest that a buyer pays on top of the price, for one bond.
     accrued: Money,
     next_dividend: Option<Dividend>,
-    /// Model estimates, for options and bonds.
+    /// Model estimates, for options, bonds and swaps.
     volatility: Option<f64>,
     greeks: Option<Greeks>,
     bond: Option<BondFigures>,
+    swap: Option<SwapFigures>,
 }
 
 #[derive(Serialize)]
@@ -881,7 +882,7 @@ async fn whole_market(State(desk): State<Desk>) -> ApiResult<Json<MarketView>> {
                 .market()
                 .map(|(instrument, quote)| {
                     let Quote { bid, ask, bid_size, ask_size, .. } = *quote;
-                    let Theory { greeks, volatility, bond, .. } = view.theory(instrument);
+                    let Theory { greeks, volatility, bond, swap, .. } = view.theory(instrument);
                     InstrumentView {
                         instrument: instrument.clone(),
                         quote: Prices { bid, ask, bid_size, ask_size },
@@ -890,6 +891,7 @@ async fn whole_market(State(desk): State<Desk>) -> ApiResult<Json<MarketView>> {
                         volatility,
                         greeks,
                         bond,
+                        swap,
                     }
                 })
                 .collect();

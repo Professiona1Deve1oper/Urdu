@@ -1,6 +1,6 @@
 # Learn from Urdu
 
-Ten short lessons. Each has something to try on the trading screen, what to look for, and the code
+Eleven short lessons. Each has something to try on the trading screen, what to look for, and the code
 behind it. They build on each other, but you can stop anywhere. Start the app first:
 
 ```bash
@@ -86,7 +86,20 @@ and it has 30 years of them.
 
 **Read:** `rate_at` and the bond functions in `src/pricing.rs`.
 
-### 6. Futures and margin
+### 6. Swaps: trading the interest itself
+
+1. Buy 100 GOV-JAN37, which is 100,000 of face value. In **Risk**, look at "Rates up 1%" by estimating
+   a scenario with stocks at 0 and rates at 100.
+2. Sell 1 SWAP-JAN37 and estimate it again.
+3. Press **End day** and open **Activity** to see what the swap paid or charged.
+
+**Look for:** the loss nearly disappears. The bond pays you a fixed rate, and the swap passes a fixed
+rate on and gives you a floating one. Together they behave like cash that earns the market rate. Banks
+use swaps this way, because their loans often pay a fixed rate while their savers get a floating one.
+
+**Read:** `swap` in `src/pricing.rs`, and `swap_interest` in `src/domain/instrument.rs`.
+
+### 7. Futures and margin
 
 1. Buy a stock index future. Compare its value with **Margin set aside**.
 2. Press **End day** and open **Activity**.
@@ -96,7 +109,7 @@ every day. If losses eat too much of the margin, the system sells for you. That 
 
 **Read:** `src/domain/margin.rs`, then `enforce_margin` in `src/domain/settlement.rs`.
 
-### 7. Options
+### 8. Options
 
 1. Open **Market**, then **Strategies**, and choose **Long call**. The blue line is your profit at
    expiry for every price of the stock.
@@ -111,7 +124,7 @@ value every day, so buyers pay for time and sellers earn it.
 
 **Read:** `src/strategy.rs`, and `src/domain/hedges.rs` for why the condor needs so little margin.
 
-### 8. How bad could it get?
+### 9. How bad could it get?
 
 1. Buy 100 NOVA and look at **How bad could tomorrow be?** in the risk tab.
 2. Now buy one NOVA put, and look again.
@@ -125,7 +138,7 @@ nothing about how bad the last day in 100 gets.
 
 ## Part 3: The engineering
 
-### 9. Nothing is ever forgotten
+### 10. Nothing is ever forgotten
 
 1. Trade a little, stop the server with Ctrl+C and start it again. Everything is still there.
 2. If you have the `sqlite3` tool, stop the server and look at the last events:
@@ -142,7 +155,7 @@ can always explain how an account got to where it is.
 `src/desk.rs`, which is short. One thread handles all orders, so two of them can never spend the same
 money, and nobody gets an answer before the events are on disk.
 
-### 10. Break it on purpose
+### 11. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.

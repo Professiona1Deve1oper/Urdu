@@ -103,6 +103,25 @@ pub fn present_value(payments: &[(f64, f64)], curve: &[CurvePoint], spread: f64)
     payments.iter().map(|(years, amount)| amount * discount(curve, *years, spread)).sum()
 }
 
+/// A swap's price per 100 for whoever receives the fixed rate, and the fixed rate that would make it
+/// worth nothing to both sides. Rates are in percent.
+///
+/// The floating side needs no guesses about future rates: lending 100 again every night and getting
+/// it back at the end is worth 100 today. So its interest is worth 100 less the final 100.
+pub fn swap(curve: &[CurvePoint], fixed: f64, years: f64) -> (f64, f64) {
+    if years <= 0.0 {
+        return (100.0, rate_at(curve, 0.0));
+    }
+    // Adds up what 1% a year is worth if it is paid all the time, in steps of about 3 months.
+    let steps = (years * 4.0).ceil();
+    let step = years / steps;
+    let ends = (1.0 + discount(curve, years, 0.0)) / 2.0;
+    let between: f64 = (1..steps as i32).map(|n| discount(curve, f64::from(n) * step, 0.0)).sum();
+    let one_percent = (ends + between) * step;
+    let floating = 100.0 * (1.0 - discount(curve, years, 0.0));
+    (100.0 + fixed * one_percent - floating, floating / one_percent)
+}
+
 /// The single yearly rate, in percent and compounded twice a year, that explains a price.
 pub fn yield_to_maturity(payments: &[(f64, f64)], price: f64) -> f64 {
     let value = |rate: f64| -> f64 {
@@ -161,6 +180,19 @@ mod tests {
             close(rate_at(&curve, years), rate, 1e-12);
         }
         assert_eq!(rate_at(&[], 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_swap_at_the_market_rate_is_worth_nothing() {
+        let (price, market) = swap(&flat(4.0), 4.0, 10.0);
+        close(price, 100.0, 0.001);
+        close(market, 4.0, 0.001);
+        // 1% more a year for 10 years, worth less than 10 because later payments count for less.
+        close(swap(&flat(4.0), 5.0, 10.0).0, 100.0 + (1.0 - (-0.4_f64).exp()) / 0.04, 0.001);
+        // Receiving a fixed rate is bad when rates rise, and worse for longer.
+        let rise = |years| swap(&flat(5.0), 4.0, years).0;
+        assert!(rise(30.0) < rise(10.0) && rise(10.0) < rise(2.0) && rise(2.0) < 100.0);
+        assert_eq!(swap(&flat(4.0), 9.0, 0.0).0, 100.0);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::{
     desk::{Desk, Stopped},
     domain::{
         BOND_MULTIPLIER, CurvePoint, Date, Engine, Error, Fee, Instrument, Money, OptionKind,
-        Price, Product, Quote, Rates, RepoRate,
+        Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER,
     },
     pricing::{self, Greeks},
 };
@@ -55,6 +55,8 @@ const BONDS: [(&str, &str, i32, u32, u32, f64); 6] = [
     ("ATLS", "Atlas Freight", 5, 575, 800, 1.7),
     ("VRDE", "Verde Foods", 7, 725, 1_200, 3.1),
 ];
+/// Years, fixed rate and margin in basis points.
+const SWAPS: [(i32, u32, u32); 4] = [(2, 400, 100), (5, 400, 200), (10, 425, 350), (30, 450, 700)];
 const FIRST_CURVE: [(f64, f64); 6] =
     [(0.25, 4.30), (1.0, 4.10), (2.0, 3.90), (5.0, 3.95), (10.0, 4.20), (30.0, 4.50)];
 const LOWEST_RATE: f64 = 0.05;
@@ -119,6 +121,15 @@ pub struct Theory {
     /// In percent a year.
     pub volatility: Option<f64>,
     pub bond: Option<BondFigures>,
+    pub swap: Option<SwapFigures>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct SwapFigures {
+    /// The fixed rate that a new swap with the same end would have, in percent a year.
+    pub market_rate: f64,
+    /// Dollars that the buyer of one swap loses if rates rise by one basis point.
+    pub dv01: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -257,7 +268,7 @@ impl View {
                     price: greeks.price,
                     greeks: Some(greeks),
                     volatility: Some(volatility * 100.0),
-                    bond: None,
+                    ..Theory::default()
                 }
             }
             Product::Bond { .. } => {
@@ -272,6 +283,16 @@ impl View {
                     dv01: (full - higher) * instrument.multiplier as f64,
                 };
                 Theory { price: full - accrued, bond: Some(bond), ..Theory::default() }
+            }
+            Product::Swap { fixed_bps, maturity, .. } => {
+                let (fixed, years) =
+                    (f64::from(*fixed_bps) / 100.0, self.date.years_until(*maturity));
+                let (price, market_rate) = pricing::swap(&self.curve, fixed, years);
+                let mut higher = self.curve.clone();
+                higher.iter_mut().for_each(|point| point.rate += 0.01);
+                let loss = price - pricing::swap(&higher, fixed, years).0;
+                let dv01 = loss * instrument.multiplier as f64;
+                Theory { price, swap: Some(SwapFigures { market_rate, dv01 }), ..Theory::default() }
             }
         }
     }
@@ -407,6 +428,22 @@ pub fn list_products(engine: &mut Engine) -> Result<(), Error> {
         }
     }
 
+    for (years, fixed_bps, margin_bps) in SWAPS {
+        let maturity = start.add_months(12 * years).business_day();
+        let percent = f64::from(fixed_bps) / 100.0;
+        let swap = Instrument {
+            symbol: format!("SWAP-{}", maturity.month_code()),
+            name: format!("{years}-year swap at {percent}%"),
+            tick: cent,
+            multiplier: SWAP_MULTIPLIER,
+            fee: Fee::PerUnit(Money::from_cents(1_00)),
+            product: Product::Swap { fixed_bps, maturity, margin_bps },
+        };
+        if engine.date() < maturity {
+            list(engine, swap, None)?;
+        }
+    }
+
     let quarterly = expiries(engine.date(), 3);
     let monthly = expiries(engine.date(), 1);
     for expiry in &quarterly {
@@ -506,7 +543,7 @@ fn quote_around(instrument: &Instrument, price: f64) -> Quote {
     let (half_spread, lots) = match instrument.product {
         Product::Stock => ((price * 0.0002).max(0.01), 100),
         Product::Fx { .. } => (0.00004, 50),
-        Product::Future { .. } => (instrument.tick.as_f64(), 10),
+        Product::Future { .. } | Product::Swap { .. } => (instrument.tick.as_f64(), 10),
         Product::Option { .. } => ((price * 0.01).max(0.01), 10),
         Product::Bond { .. } => {
             (if credit_spread(&instrument.symbol) > 0.0 { 0.10 } else { 0.02 }, 100)

@@ -6,6 +6,10 @@ use super::{Date, Money, Price, Qty};
 pub const BOND_FACE: Money = Money::from_cents(1_000_00);
 pub const BOND_MULTIPLIER: Qty = 10;
 
+/// Swaps are contracts on 100,000 and quoted per 100, like bonds.
+pub const SWAP_NOTIONAL: Money = Money::from_cents(100_000_00);
+pub const SWAP_MULTIPLIER: Qty = 1_000;
+
 /// Something that can be traded.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Instrument {
@@ -41,6 +45,14 @@ pub enum Product {
         coupon_bps: u32,
         maturity: Date,
         haircut_bps: u32,
+    },
+    /// An interest rate swap. The buyer receives the fixed rate and pays the floating one, and the
+    /// seller does the opposite. Only the difference is paid, every night. The price is 100 plus
+    /// what that is worth until the end, so it ends at 100.
+    Swap {
+        fixed_bps: u32,
+        maturity: Date,
+        margin_bps: u32,
     },
     /// A currency pair priced in dollars, traded on margin.
     Fx {
@@ -82,7 +94,7 @@ impl Instrument {
 
     /// Whether positions are held on margin instead of being paid for in full.
     pub fn is_margined(&self) -> bool {
-        matches!(self.product, Product::Future { .. } | Product::Fx { .. })
+        matches!(self.product, Product::Future { .. } | Product::Fx { .. } | Product::Swap { .. })
     }
 
     pub fn underlying(&self) -> Option<&str> {
@@ -92,7 +104,7 @@ impl Instrument {
         }
     }
 
-    /// The last day a contract trades. Bonds are repaid at maturity instead.
+    /// The last day a contract trades. Bonds and swaps end at maturity instead.
     pub fn expiry(&self) -> Option<Date> {
         match self.product {
             Product::Future { expiry, .. } | Product::Option { expiry, .. } => Some(expiry),
@@ -102,7 +114,7 @@ impl Instrument {
 
     pub fn maturity(&self) -> Option<Date> {
         match self.product {
-            Product::Bond { maturity, .. } => Some(maturity),
+            Product::Bond { maturity, .. } | Product::Swap { maturity, .. } => Some(maturity),
             _ => None,
         }
     }
@@ -113,6 +125,18 @@ impl Instrument {
             Product::Bond { coupon_bps, .. } => BOND_FACE.prorate(coupon_bps.into(), 20_000),
             _ => Money::ZERO,
         }
+    }
+
+    /// What the buyer of one swap receives between two dates, or pays if it is negative.
+    pub fn swap_interest(&self, floating_bps: i64, from: Date, to: Date) -> Money {
+        let Product::Swap { fixed_bps, maturity, .. } = self.product else {
+            return Money::ZERO;
+        };
+        let days = from.days_until(to.min(maturity)).max(0) as Qty;
+        let difference = i64::from(fixed_bps) - floating_bps;
+        SWAP_NOTIONAL
+            .prorate(difference.unsigned_abs() * days, 10_000 * 365)
+            .times(difference.signum())
     }
 
     /// Coupon dates after `from`, up to and including `to`.
