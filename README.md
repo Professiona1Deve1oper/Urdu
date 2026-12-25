@@ -20,6 +20,9 @@ Then open <http://localhost:8080>. You start with one account holding 1,000,000.
 
 There are no logins, so keep it on your own computer. Anyone who can reach the server can trade.
 
+New to this? The [learning guide](docs/guide.md) has ten short lessons to try, with the code behind
+each one.
+
 ## The products
 
 | | One unit is | You pay |
@@ -195,8 +198,9 @@ it is safe to retry. An order that fails a risk check is still recorded: it come
 - `src/journal.rs` saves every event in SQLite. No order is confirmed before it is on disk, and
   replaying the events at startup rebuilds everything.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
-- `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, and `src/api.rs` is the HTTP
-  interface. The trading screen is in `static`.
+- `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
+  options earn, `src/performance.rs` looks back at each day, and `src/export.rs` writes the files for
+  spreadsheets. `src/api.rs` is the HTTP interface, and the trading screen is in `static`.
 
 ## Tests
 
@@ -218,7 +222,6 @@ the books must balance to the cent, and replaying the journal must give the same
 
 - Logins and connections to real brokers.
 - Holidays, stock splits, companies that fail to pay, and exercising options early.
-- Interest on cash that sits in the account, and fees for borrowing shares to sell short.
 - Lower margin for hedges other than options.
 - Extra security if bonds in a repo lose value before it ends.
 

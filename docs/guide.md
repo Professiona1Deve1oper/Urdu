@@ -1,0 +1,155 @@
+# Learn from Urdu
+
+Ten short lessons. Each has something to try on the trading screen, what to look for, and the code
+behind it. They build on each other, but you can stop anywhere. Start the app first:
+
+```bash
+cargo run --release
+```
+
+The market is random, so your prices will differ from the examples.
+
+## Part 1: Trading
+
+### 1. The life of an order
+
+1. Buy 10 ATLS with type **Market**. It fills at once, at the ask (the higher of the two prices).
+2. Buy 10 more with type **Limit**, at a price 1.00 below the bid. It waits, with the status Working.
+3. Click its number under **Orders** to see its history, then cancel it.
+4. Buy 100 ATLS with a limit of 200.00. It is refused, because that is far above the market price.
+
+**Look for:** you lose a little the moment you buy, because you buy at the ask and could only sell at
+the bid. That difference is the *spread*, and it is how market makers are paid.
+
+**Read:** `Order` and `Status` in `src/domain/order.rs`, then `place` and `trade` in
+`src/domain/engine.rs`.
+
+### 2. Checks before an order is accepted
+
+Refusing bad orders is the main job of an order management system. A refused order is kept too, with
+the reason.
+
+1. Buy 3,000 NOVA with a limit 2.00 below the bid. It waits, and **Free to use** drops by more than
+   half a million.
+2. Do it again. This time it is refused, although nothing has been bought yet. Cancel the first one.
+3. Press **Halt trading** and try any order. Then resume.
+
+**Look for:** open orders count as if they had already filled. Otherwise two orders could each pass
+the check and together spend more than you have.
+
+**Read:** `check` in `src/domain/risk.rs`. It is one function, from top to bottom.
+
+### 3. Getting out
+
+1. Buy 10 NOVA, and open **Protect it once it fills**. Set a stop loss 1.00 below the price and take
+   profit 1.00 above it.
+2. Watch **Orders**. A second order appears that closes the position at either price.
+
+**Look for:** a stop loss does not promise a price. If the market jumps past it overnight, you sell at
+the lower price.
+
+**Read:** `protect` and `trail` in `src/domain/engine.rs`.
+
+### 4. Large orders
+
+1. Buy 1,000 NOVA with type **Market**. Only part of it fills, because only a few hundred shares are
+   on offer. The rest is canceled.
+2. Buy 1,000 NOVA with a limit 2.00 above the price, spread over 1 minute.
+3. After a minute, click the order. It compares your average price with the price at the start.
+
+**Look for:** the result is random here, sometimes better and sometimes worse. In real markets a large
+order pushes the price away from you, which is why people split it up.
+
+**Read:** `due` and `slippage` in `src/domain/order.rs`.
+
+## Part 2: The products
+
+### 5. Bonds and the yield curve
+
+1. Buy 20 GOV-JAN57. That is a loan to the government until January 2057.
+2. In **Risk**, set stocks to 0 and rates to 100 basis points (1%), and press **Estimate**.
+3. Do the same with a bond that ends soon.
+
+**Look for:** the long bond loses far more. Its fixed payments are worth less when new loans pay more,
+and it has 30 years of them.
+
+**Read:** `rate_at` and the bond functions in `src/pricing.rs`.
+
+### 6. Futures and margin
+
+1. Buy a stock index future. Compare its value with **Margin set aside**.
+2. Press **End day** and open **Activity**.
+
+**Look for:** you control a large amount with little money, and the profit or loss is paid in cash
+every day. If losses eat too much of the margin, the system sells for you. That is a *margin call*.
+
+**Read:** `src/domain/margin.rs`, then `enforce_margin` in `src/domain/settlement.rs`.
+
+### 7. Options
+
+1. Open **Market**, then **Strategies**, and choose **Long call**. The blue line is your profit at
+   expiry for every price of the stock.
+2. Go through the others. Compare the **Straddle** with the **Iron condor**: they are opposite bets.
+3. Trade an iron condor, then choose **What I hold now** and press **End day** a few times.
+
+**Look for:** the grey line (profit today) moves towards the blue one as time passes. Options lose
+value every day, so buyers pay for time and sellers earn it.
+
+**Read:** `src/strategy.rs`, and `src/domain/hedges.rs` for why the condor needs so little margin.
+
+### 8. How bad could it get?
+
+1. Buy 100 NOVA and look at **How bad could tomorrow be?** in the risk tab.
+2. Now buy one NOVA put, and look again.
+3. Set stocks to -20 and press **Make it happen**.
+
+**Look for:** the put is insurance, so the bad days get better. Also compare the -20% loss with the
+"99 of 100 days" figure. It is far worse, and that is the known weakness of this measure: it says
+nothing about how bad the last day in 100 gets.
+
+**Read:** `tomorrow` in `src/scenario.rs`.
+
+## Part 3: The engineering
+
+### 9. Nothing is ever forgotten
+
+1. Trade a little, stop the server with Ctrl+C and start it again. Everything is still there.
+2. If you have the `sqlite3` tool, stop the server and look at the last events:
+
+```bash
+sqlite3 data/urdu.db "SELECT body FROM events ORDER BY seq DESC LIMIT 5"
+```
+
+**Look for:** balances are not stored anywhere. Only events are, such as "order 12 filled 10 at
+84.21", and the balances are worked out from them again. This is called *event sourcing*. It means you
+can always explain how an account got to where it is.
+
+**Read:** `Event` in `src/domain/event.rs`, `apply` in `src/domain/engine.rs`, and all of
+`src/desk.rs`, which is short. One thread handles all orders, so two of them can never spend the same
+money, and nobody gets an answer before the events are on disk.
+
+### 10. Break it on purpose
+
+The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
+what fails, and undo it with `git checkout src`.
+
+| Change | What it does |
+|---|---|
+| In `open_qty` in `engine.rs`, replace `self.can_fill(order)` with `0` | Forgets about open orders |
+| In `trade` in `engine.rs`, delete the line with `quote.take(side, qty)` | Sells the same shares to everyone |
+| In `is_past_stop` in `order.rs`, swap `>=` and `<=` | Turns stop orders around |
+
+The test `the_books_always_balance` makes thousands of random trades and checks after each one that
+no money appeared or disappeared. It found a real mistake while order spreading was being built: the
+risk check counted only the piece that was due, so the same shares could be sold twice.
+
+## Ideas to build yourself
+
+From easy to hard:
+
+1. Add a stock to `STOCKS` in `src/market.rs`.
+2. Add a strategy to `STRATEGIES` in `static/app.js`, such as a *collar*: own the shares, buy a put
+   below the price and sell a call above it.
+3. Add a stress test to `STRESSES` in `src/scenario.rs`.
+4. Add a limit on how much an account may lose in a day, after which trading halts.
+5. Write a better trading bot in `src/bot.rs`. The one that is there loses money.

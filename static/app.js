@@ -543,7 +543,14 @@ function explain(i, selling) {
   return text;
 }
 
-ticket.oninput = updateTicket;
+ticket.oninput = (event) => {
+  // Every type starts with its usual time in force, or a limit order after a market order would
+  // be canceled instead of waiting.
+  if (event.target === ticket.type) {
+    ticket.time_in_force.value = { market: 'ioc', limit: 'day', exit: 'gtc' }[ticket.type.value] ?? 'gtc';
+  }
+  updateTicket();
+};
 ticket.onsubmit = async (event) => {
   event.preventDefault();
   const submit = ticket.querySelector('.submit');
