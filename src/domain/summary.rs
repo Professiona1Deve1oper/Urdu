@@ -73,6 +73,8 @@ impl Engine {
                 realized,
             });
         }
+        let relief = self.hedge_relief(account, None, None);
+        summary.margin = (summary.margin - relief.margin).max(Money::ZERO);
         for repo in self.repos(id) {
             let interest = repo.interest(self.date);
             summary.equity += repo.value(self.date);
@@ -95,6 +97,6 @@ impl Engine {
             .positions
             .iter()
             .filter_map(|(symbol, position)| Some(self.terms(symbol)?.effect(position)));
-        account.cash + effects.sum()
+        account.cash + effects.sum() + self.hedge_relief(account, None, None).funds
     }
 }

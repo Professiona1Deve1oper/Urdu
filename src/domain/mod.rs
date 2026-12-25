@@ -2,6 +2,7 @@ mod account;
 mod date;
 mod engine;
 mod event;
+mod hedges;
 mod instrument;
 mod margin;
 mod money;

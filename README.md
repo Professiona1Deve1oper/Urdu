@@ -104,8 +104,10 @@ account must still have enough. Orders that reduce risk are always allowed.
 
 **Margin.** Losses on margin count against your free money at once, and gains only once they are paid
 out. When losses have used up a quarter of the margin, the account gets a margin call: open orders are
-canceled and its positions on margin are closed. Each position is margined by itself, so a hedge does
-not lower the margin.
+canceled and its positions on margin are closed.
+
+A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
+an option covered by a bought one with the same expiry needs only what the pair can lose.
 
 **Accounts.** Profit uses average cost. Fees are 0.05% for stocks and company bonds, 0.65 for an
 option contract, 1.50 for a future and 0.03 for a currency lot. Government bonds are free to trade.
@@ -200,7 +202,7 @@ the books must balance to the cent, and replaying the journal must give the same
 - Logins and connections to real brokers.
 - Holidays, stock splits, companies that fail to pay, and exercising options early.
 - Interest on cash that sits in the account, and fees for borrowing shares to sell short.
-- Lower margin for positions that offset each other.
+- Lower margin for hedges other than options.
 - Extra security if bonds in a repo lose value before it ends.
 
 All events stay in memory and are replayed at startup, so a very long history makes starting slower.

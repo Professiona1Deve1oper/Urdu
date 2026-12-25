@@ -275,7 +275,8 @@ impl Engine {
             if on_margin.is_empty() {
                 continue;
             }
-            let margin: Money = on_margin.iter().map(|(_, _, margin)| *margin).sum();
+            let relief = self.hedge_relief(account, None, None).margin;
+            let margin = on_margin.iter().map(|(_, _, margin)| *margin).sum::<Money>() - relief;
             // Open orders do not count here: they are canceled first.
             let free = self.funds_without_orders(account);
             if free + margin.bps(MARGIN_CALL_BPS) >= Money::ZERO {

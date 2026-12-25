@@ -513,7 +513,7 @@ impl Engine {
             let position = account.positions.get(symbol).unwrap_or(&none);
             Some(self.terms(symbol)?.worst_effect(position, orders))
         });
-        account.cash + effects.sum()
+        account.cash + effects.sum() + self.hedge_relief(account, except, extra).funds
     }
 
     pub(super) fn open_qty(

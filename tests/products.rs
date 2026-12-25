@@ -301,6 +301,48 @@ fn writing_an_option_needs_margin_and_pays_out_at_expiry() {
     assert_eq!(desk.cash(), money("101400") - money("5000"));
 }
 
+#[test]
+fn a_hedged_option_ties_up_only_what_it_can_lose() {
+    let mut desk = desk();
+    desk.stock();
+    let sold = desk.option(Call, "100.00", "3.00", "3.10");
+    let bought = desk.option(Call, "105.00", "1.00", "1.10");
+    desk.trade(&bought, Buy, 5);
+    let before = desk.summary().buying_power;
+    desk.trade(&sold, Sell, 5);
+    // Collected 1,500.00, and at worst it pays out 5.00 on 500 shares.
+    assert_eq!(desk.summary().buying_power, before + money("1500") - money("2500"));
+
+    // An order that could take the hedge away makes it count for nothing.
+    let limit = Pricing::Limit(price("2.00"));
+    let id = desk.place(&bought, Sell, 5, limit).id;
+    assert!(desk.summary().buying_power < before - money("9000"));
+    desk.engine.cancel(id).unwrap();
+
+    // Whatever the stock does, the pair never loses more than that.
+    desk.quote("NOVA", "299.00", "301.00");
+    desk.engine.end_day();
+    let cash = desk.cash();
+    desk.engine.end_day();
+    assert_eq!(desk.cash(), cash - money("2500"));
+}
+
+#[test]
+fn shares_cover_a_call_that_was_sold() {
+    let mut desk = desk();
+    desk.stock();
+    desk.trade("NOVA", Buy, 250);
+    let symbol = desk.option(Call, "100.00", "3.00", "3.10");
+    let before = desk.summary();
+    desk.trade(&symbol, Sell, 2);
+    let summary = desk.summary();
+    assert_eq!(summary.buying_power, before.buying_power + money("600"));
+    assert_eq!(summary.margin, Money::ZERO);
+    // The 50 shares that are left cannot cover a third call.
+    desk.trade(&symbol, Sell, 1);
+    assert!(desk.summary().margin > money("1900"));
+}
+
 // ---- Bonds ----
 
 #[test]
