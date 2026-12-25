@@ -63,6 +63,8 @@ impl Market {
             time_in_force: if pricing == Pricing::Market { Ioc } else { Gtc },
             exit: None,
             spread_seconds: None,
+            show_qty: None,
+            wait_only: false,
             parent: None,
         }
     }
@@ -271,6 +273,82 @@ fn only_the_part_that_did_not_wait_costs_a_fee() {
     assert_eq!(market.order(buy).fees, paid.bps(5));
 }
 
+#[test]
+fn a_hidden_order_shows_one_piece_at_a_time() {
+    let mut market = market();
+    let mut request = market.request(1, Sell, 100, Pricing::Limit(price("100.00")));
+    request.show_qty = Some(10);
+    let hidden = market.engine.place(request).unwrap().0;
+    let open = market.limit(2, Sell, 10, "100.00");
+    let worse = market.limit(2, Sell, 10, "100.10");
+    assert_eq!(market.levels(1)[1][0], ("100.00".into(), 20, 10));
+
+    // The first piece was here first, but the next one has to line up again.
+    let buy = market.limit(3, Buy, 25, "100.10");
+    let expected = [(10, hidden), (10, open), (5, hidden)];
+    let expected = expected.map(|(qty, order)| (qty, "100.00".into(), Some(order)));
+    assert_eq!(market.fills(buy), expected);
+    assert_eq!(market.levels(1)[1][0], ("100.00".into(), 5, 5));
+
+    // Everything hidden trades before the next price does.
+    let buy = market.limit(3, Buy, 90, "100.10");
+    assert_eq!(market.fills(buy).last().unwrap(), &(5, "100.10".into(), Some(worse)));
+    assert_eq!(market.order(hidden).status, Status::Filled);
+
+    // All or nothing counts what is hidden, too.
+    let mut request = market.request(1, Sell, 50, Pricing::Limit(price("100.00")));
+    request.show_qty = Some(1);
+    market.engine.place(request).unwrap();
+    let mut request = market.request(3, Buy, 50, Pricing::Limit(price("100.00")));
+    request.time_in_force = Fok;
+    let all = market.engine.place(request).unwrap().0;
+    assert_eq!(market.order(all).status, Status::Filled);
+}
+
+#[test]
+fn an_order_that_only_waits_never_takes_and_never_pays() {
+    let mut market = market();
+    let wait = |market: &mut Market, side, at: &str| {
+        let mut request = market.request(1, side, 10, Pricing::Limit(price(at)));
+        request.wait_only = true;
+        market.engine.place(request).unwrap().0
+    };
+    let at_once = wait(&mut market, Buy, "101.00");
+    assert_eq!(market.order(at_once).status, Status::Rejected);
+    market.limit(2, Sell, 10, "100.00");
+    let at_once = wait(&mut market, Buy, "100.00");
+    assert_eq!(market.order(at_once).status, Status::Rejected);
+
+    let buy = wait(&mut market, Buy, "99.50");
+    let change = |limit| Amendment { limit: Some(price(limit)), ..Amendment::default() };
+    assert!(matches!(market.engine.amend(buy, change("100.00")), Err(Error::Rejected(_))));
+    market.engine.amend(buy, change("99.60")).unwrap();
+    // The market comes to it, so it gets its own price and not the better one.
+    market.quote("98.00", "99.00", 100);
+    assert_eq!(market.fills(buy), [(10, "99.60".into(), None)]);
+    assert_eq!(market.engine.quote(NOVA).unwrap().ask_size, 90);
+    assert_eq!(market.engine.account(1).unwrap().fees, Money::ZERO);
+}
+
+#[test]
+fn hiding_and_waiting_need_an_order_that_can_wait() {
+    let mut market = market();
+    let good = market.request(1, Buy, 10, Pricing::Limit(price("95.00")));
+    let bad = [
+        OrderRequest { show_qty: Some(0), ..good.clone() },
+        OrderRequest { show_qty: Some(10), ..good.clone() },
+        OrderRequest { show_qty: Some(5), time_in_force: Ioc, ..good.clone() },
+        OrderRequest { show_qty: Some(5), spread_seconds: Some(60), ..good.clone() },
+        OrderRequest { wait_only: true, time_in_force: Fok, ..good.clone() },
+        OrderRequest { wait_only: true, spread_seconds: Some(60), ..good.clone() },
+        OrderRequest { wait_only: true, pricing: Pricing::Market, time_in_force: Ioc, ..good },
+    ];
+    for request in bad {
+        let result = market.engine.place(request.clone());
+        assert!(matches!(result, Err(Error::Invalid(_))), "{request:?}");
+    }
+}
+
 /// Random orders from three accounts. Whatever they do, no money appears or disappears, the best
 /// price always goes first, and no two orders that could trade are left waiting.
 #[test]
@@ -290,9 +368,13 @@ fn a_busy_book_stays_fair() {
                 0..=5 => {
                     let pricing = if fastrand::u32(0..5) == 0 { Pricing::Market } else { at };
                     let mut request = market.request(account, side, fastrand::u64(1..=40), pricing);
-                    match fastrand::u32(0..6) {
+                    match fastrand::u32(0..8) {
                         0 => request.time_in_force = Fok,
                         1 if pricing != Pricing::Market => request.spread_seconds = Some(30),
+                        3 if pricing != Pricing::Market && request.qty > 7 => {
+                            request.show_qty = Some(fastrand::u64(1..=7));
+                        }
+                        4 if pricing != Pricing::Market => request.wait_only = true,
                         2 if side == Sell && pricing != Pricing::Market => {
                             let stop = Price::from_cents(mid - 200 - fastrand::i64(0..100));
                             request.pricing =

@@ -309,6 +309,8 @@ async fn orders_from_elsewhere_are_reported_too() {
         time_in_force: TimeInForce::Ioc,
         exit: Some(Exit { stop: Some(price("97.00")), trail: Some(price("2.00")), target: None }),
         spread_seconds: None,
+        show_qty: None,
+        wait_only: false,
         parent: None,
     };
     server.desk.call(move |engine| engine.place(request)).await.unwrap().unwrap();
@@ -527,4 +529,20 @@ async fn the_whole_order_book_can_be_followed() {
     };
     assert_eq!(book.all(270).collect::<Vec<_>>(), ["100.00", "99.00"]);
     assert_eq!(book.all(271).collect::<Vec<_>>(), ["40", "500"]);
+}
+
+#[tokio::test]
+async fn orders_can_hide_their_size_or_only_wait() {
+    let folder = folder();
+    let server = Server::start(folder.path()).await;
+    let mut client = Client::log_in(&server, 1).await;
+    client.send(buy("a", 40, "100.00").with(111, 5)).await;
+    let new = client.report("0", "0").await;
+    assert_eq!((new.get(38), new.get(111)), (Some("40"), Some("5")));
+    client.send(buy("b", 40, "101.00").with(18, 6)).await;
+    let refused = client.report("8", "8").await;
+    assert_eq!(refused.get(18), Some("6"));
+    client.send(buy("c", 40, "101.00")).await;
+    client.report("0", "0").await;
+    assert_eq!(client.report("F", "2").await.get(851), Some("2"));
 }

@@ -124,7 +124,9 @@ quantity or changing its price sends it to the back of the queue.
 others, next to the simulated market, and an incoming order takes the best price first, whoever
 offers it. The trade happens at the price of the order that was waiting. An account never trades with
 itself: its own orders are passed over. Now and then a simulated customer also trades with an order
-that waits at a better price than the market. When others come to an order that waits, it pays no fee. Stop orders and exits stay out of the book until they trigger.
+that waits at a better price than the market. When others come to an order that waits, it pays no fee.
+An order can hide its size and show only a small piece at a time (`show_qty`). Each new piece goes to
+the back of the line. It can also refuse to take what is on offer (`wait_only`), so it never pays a fee. Stop orders and exits stay out of the book until they trigger.
 
 **Risk checks.** Before an order or an amendment is accepted, it is checked against the account's
 trading halt, order size and value limits, position limit, free money, and a price band that catches
@@ -245,6 +247,7 @@ the settings to connect with:
 
 - Order types are market, limit, stop and stop limit. A market order marked as a day order counts as
   "immediate or cancel", because it never waits.
+- `MaxFloor` (111) shows only that much of an order, and `ExecInst` (18) set to `6` makes it only wait.
 - Reports cover all orders of the account, also those from the trading screen.
 - Fills that happen while a program is away are reported when it logs in again.
 - Both sides number their messages. If one gets lost, the other side notices the gap and asks for it.

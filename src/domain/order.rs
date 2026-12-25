@@ -66,6 +66,19 @@ impl Pricing {
         }
     }
 
+    /// Whether it trades at this price. A stop that has not been reached accepts nothing.
+    pub fn accepts(self, side: Side, price: Price) -> bool {
+        let limit = match self {
+            Pricing::Market => return true,
+            Pricing::Stop { .. } | Pricing::Exit(Exit { target: None, .. }) => return false,
+            Pricing::Limit(limit) | Pricing::Exit(Exit { target: Some(limit), .. }) => limit,
+        };
+        match side {
+            Side::Buy => limit >= price,
+            Side::Sell => limit <= price,
+        }
+    }
+
     pub fn stop(self) -> Option<Price> {
         match self {
             Pricing::Stop { stop, .. } => Some(stop),
@@ -141,6 +154,13 @@ pub struct OrderRequest {
     /// through what is on offer more gently that way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread_seconds: Option<u32>,
+    /// Shows others only this much at a time, so they cannot see how large the order is. Each new
+    /// piece goes to the back of the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_qty: Option<Qty>,
+    /// Never trades with what is on offer, but waits until others come to it. That is free.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait_only: bool,
     /// For an exit that was placed automatically: the order it protects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<OrderId>,
@@ -169,6 +189,8 @@ pub struct Order {
     pub placed_at: u64,
     /// What the market offered when it was accepted.
     pub arrival: Option<Price>,
+    /// How much is left of the piece that others can see, for an order that hides its size.
+    pub shown: Qty,
     /// Among orders at the same price, the lowest number trades first.
     pub priority: u64,
 }
@@ -178,6 +200,7 @@ impl Order {
         Order {
             id,
             qty: request.qty,
+            shown: request.show_qty.unwrap_or(0),
             pricing: request.pricing,
             stop: request.pricing.stop(),
             request,
@@ -213,6 +236,14 @@ impl Order {
         self.due(now).saturating_sub(self.filled)
     }
 
+    /// The part of it that others can see.
+    pub(super) fn visible(&self, now: u64) -> Qty {
+        match self.request.show_qty {
+            Some(_) => self.shown.min(self.remaining()),
+            None => self.ready(now),
+        }
+    }
+
     /// What the order cost more than it would have at the price when it was placed, fees left out.
     /// Negative if waiting paid off.
     pub fn slippage(&self, instrument: &Instrument) -> Option<Money> {
@@ -236,17 +267,7 @@ impl Order {
     }
 
     pub fn is_marketable_at(&self, price: Price) -> bool {
-        match (self.pricing, self.request.side) {
-            (Pricing::Market, _) => true,
-            (Pricing::Stop { .. }, _) => false,
-            (Pricing::Exit(Exit { target: None, .. }), _) => false,
-            (Pricing::Limit(limit) | Pricing::Exit(Exit { target: Some(limit), .. }), side) => {
-                match side {
-                    Side::Buy => limit >= price,
-                    Side::Sell => limit <= price,
-                }
-            }
-        }
+        self.pricing.accepts(self.request.side, price)
     }
 
     /// The fee for one more fill. Fees are worked out on the running total, so filling an order

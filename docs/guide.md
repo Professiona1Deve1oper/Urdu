@@ -198,6 +198,10 @@ So far you traded with a simulated market, which always has something on offer. 
    best buyer, and another to sell 100 one cent below the best seller. Simulated customers trade with
    whoever offers the best price, so one of them may come to you.
 
+6. Buy 2,000 NOVA with a limit 0.50 below the market, and choose **Show others only a tenth of it at a
+   time**. The order book shows 200, not 2,000. If everyone saw a large order coming, they would raise
+   their prices.
+
 **Look for:** the seller got your price, which was better than the simulated bid, and you paid less
 than the ask. Both sides were better off, because you waited and the other one did not have to. If
 nobody had come, or the price had run away, you would have had nothing. That is the price of waiting.
@@ -209,8 +213,8 @@ minute 4 times out of 5, for a gain of about 10. In the other cases the price ra
 had filled, or it moved past an order at once. On average it lost 36. Firms that do this all day are
 called market makers. They move their orders many times a second to avoid exactly that.
 
-**Read:** `matches` in `src/domain/book.rs`. It walks along the waiting orders and stops at the first
-price that is not good enough.
+**Read:** `offers` and `accepted` in `src/domain/book.rs`. They go through everyone who waits, best price
+first, and stop at the first price that is not good enough.
 
 ### 13. Break it on purpose
 

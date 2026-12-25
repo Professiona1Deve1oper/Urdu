@@ -88,6 +88,8 @@ impl Desk {
             time_in_force: tif,
             exit: None,
             spread_seconds: None,
+            show_qty: None,
+            wait_only: false,
             parent: None,
         }
     }

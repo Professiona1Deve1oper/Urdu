@@ -162,11 +162,13 @@
           <option value="ioc">Immediate or cancel the rest</option>
           <option value="fok">Fill completely or cancel</option>
         </select></label>
-        <label class="wide">Spread over<select name="spread_seconds">
-          <option value="">Nothing: trade as fast as possible</option>
-          <option value="60">1 minute, in 20 pieces</option>
-          <option value="300">5 minutes, in 20 pieces</option>
-          <option value="1800">30 minutes, in 20 pieces</option>
+        <label class="wide">How to trade<select name="manner">
+          <option value="">As fast as possible</option>
+          <option value="60">Spread over 1 minute</option>
+          <option value="300">Spread over 5 minutes</option>
+          <option value="1800">Spread over 30 minutes</option>
+          <option value="hide">Show others only a tenth of it at a time</option>
+          <option value="wait">Only wait: never take an offer, never pay a fee</option>
         </select></label>
         <label>Trail by<input name="trail" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" placeholder="Optional"></label>
         <details class="wide" id="protect"><summary>Protect it once it fills</summary><div class="exits">

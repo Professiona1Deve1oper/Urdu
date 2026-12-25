@@ -12,7 +12,7 @@ use super::{
     Account, AccountId, Date, Event, Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest,
     Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side,
     Statement, Status, TimeInForce,
-    book::{Books, Match},
+    book::{Books, Offer},
     margin::{Pending, Terms},
     risk::{self, Standing},
 };
@@ -294,7 +294,8 @@ impl Engine {
 
         let id = self.next_order_id();
         let order = Order::new(id, request.clone());
-        match self.check(&order, request.qty, request.pricing) {
+        let checked = self.check(&order, request.qty, request.pricing);
+        match checked.and_then(|()| self.check_waits(&order, request.pricing)) {
             // Rejected orders are kept too: a record of what was refused, and why.
             Err(rejection) => {
                 let reason = rejection.to_string();
@@ -332,6 +333,17 @@ impl Engine {
             if !(MIN_SPREAD..=MAX_SPREAD).contains(&seconds) {
                 return invalid(format!("spread it over {MIN_SPREAD} to {MAX_SPREAD} seconds"));
             }
+        }
+        let waits =
+            matches!(request.pricing, Pricing::Limit(_)) && request.time_in_force.can_rest();
+        if (request.show_qty.is_some() || request.wait_only) && !waits {
+            return invalid("only day and gtc orders with a limit can wait in the book");
+        }
+        if request.show_qty.is_some_and(|show| show == 0 || show >= request.qty) {
+            return invalid("show at least 1, and less than the whole quantity");
+        }
+        if request.spread_seconds.is_some() && (request.show_qty.is_some() || request.wait_only) {
+            return invalid("an order that is spread over time cannot hide its size or only wait");
         }
         if request.pricing == Pricing::Market && request.time_in_force.can_rest() {
             return invalid("a market order trades immediately, so use ioc or fok");
@@ -388,6 +400,8 @@ impl Engine {
                 time_in_force: TimeInForce::Fok,
                 exit: None,
                 spread_seconds: None,
+                show_qty: None,
+                wait_only: false,
                 parent: None,
             })
             .collect();
@@ -517,6 +531,7 @@ impl Engine {
         }
         validate_pricing(&self.instruments[&order.request.symbol], order.request.side, pricing)?;
         self.check(order, qty, pricing)?;
+        self.check_waits(order, pricing)?;
 
         let client_order_id = change.client_order_id;
         self.record(Event::OrderAmended { order: id, qty, pricing, client_order_id });
@@ -559,33 +574,79 @@ impl Engine {
         }
         let (side, time_in_force) = (order.request.side, order.request.time_in_force);
         let symbol = order.request.symbol.clone();
-        let matches = self.matches(order, self.can_fill(order).min(order.ready(self.now)));
-        let found: Qty = matches.iter().map(|found| found.qty).sum();
-        let too_few = time_in_force == TimeInForce::Fok && found < order.remaining();
+        if order.request.wait_only {
+            return self.trade_at_own_price(id);
+        }
+        let on_offer: Qty = self.accepted(order).map(|offer| offer.total).sum();
+        let too_few = time_in_force == TimeInForce::Fok && on_offer < order.remaining();
         if !too_few {
-            for Match { qty, price, with } in &matches {
-                if let (None, Some(quote)) = (with, self.quotes.get_mut(&symbol)) {
-                    quote.take(side, *qty);
-                }
-                self.fill(id, *qty, *price, *with, false);
-                if let Some(other) = with {
-                    self.fill(*other, *qty, *price, Some(id), true);
-                }
-            }
+            self.take_offers(id);
         }
         let order = &self.orders[&id];
         if order.status.is_open() && !time_in_force.can_rest() {
-            let market = self.quotes[&order.request.symbol].price_for(order.request.side);
-            let reason = match matches.is_empty() && !order.is_marketable_at(market) {
-                true => "the market price is not within the limit",
-                false if too_few => "not enough on offer to fill it completely",
-                false => "nothing more on offer at this price",
+            let market = self.quotes[&symbol].price_for(side);
+            let reason = if on_offer == 0 && !order.is_marketable_at(market) {
+                "the market price is not within the limit"
+            } else if too_few {
+                "not enough on offer to fill it completely"
+            } else {
+                "nothing more on offer at this price"
             };
             self.record(Event::OrderCanceled {
                 order: id,
                 reason: reason.into(),
                 client_order_id: None,
             });
+        }
+    }
+
+    /// Trades with the best offers until the order is filled or nobody is left.
+    fn take_offers(&mut self, id: OrderId) {
+        // One offer at a time, because a new piece of a hidden order can come after each.
+        loop {
+            let order = &self.orders[&id];
+            let wanted = self.can_fill(order).min(order.ready(self.now));
+            let Some(Offer { price, shown, with, .. }) = self.accepted(order).next() else {
+                return;
+            };
+            let qty = shown.min(wanted);
+            if qty == 0 {
+                return;
+            }
+            let OrderRequest { side, symbol, .. } = &order.request;
+            if let (None, Some(quote)) = (with, self.quotes.get_mut(symbol)) {
+                quote.take(*side, qty);
+            }
+            self.fill(id, qty, price, with, false);
+            if let Some(other) = with {
+                self.fill(other, qty, price, Some(id), true);
+            }
+        }
+    }
+
+    /// The market has come to an order that only waits. It gets the price it waited at.
+    fn trade_at_own_price(&mut self, id: OrderId) {
+        let order = &self.orders[&id];
+        let (side, symbol) = (order.request.side, order.request.symbol.clone());
+        let (Some(price), Some(quote)) = (order.pricing.limit(), self.quotes.get_mut(&symbol))
+        else {
+            return;
+        };
+        let qty = order.remaining().min(quote.size_for(side));
+        if qty > 0 && order.is_marketable_at(quote.price_for(side)) {
+            quote.take(side, qty);
+            self.fill(id, qty, price, None, true);
+        }
+    }
+
+    /// An order that only waits must not find anyone to trade with straight away.
+    fn check_waits(&self, order: &Order, pricing: Pricing) -> Result<(), Rejection> {
+        let order = Order { pricing, ..order.clone() };
+        match self.accepted(&order).next() {
+            Some(offer) if order.request.wait_only => {
+                Err(Rejection::WouldTrade { price: offer.price })
+            }
+            _ => Ok(()),
         }
     }
 
@@ -674,6 +735,8 @@ impl Engine {
             time_in_force: TimeInForce::Gtc,
             exit: None,
             spread_seconds: None,
+            show_qty: None,
+            wait_only: false,
             parent: Some(id),
         };
         // It needs no risk check, because it can only close what was just opened. It trades from
@@ -961,6 +1024,11 @@ impl Engine {
                 if *waited {
                     order.free += qty;
                     order.free_value += value;
+                    order.shown = order.shown.saturating_sub(*qty);
+                    if let (0, Some(show)) = (order.shown, order.request.show_qty) {
+                        order.shown = show;
+                        order.priority = recorded.seq;
+                    }
                 }
                 order.fees += *fee;
                 order.status = Status::PartiallyFilled;

@@ -450,7 +450,7 @@ function describe({ event: e }) {
     return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
   };
   switch (e.type) {
-    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}`;
+    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}${e.request.show_qty ? `, showing ${shares(e.request.show_qty)} at a time` : ''}${e.request.wait_only ? ', only waiting' : ''}`;
     case 'order_rejected': return `Rejected: ${e.reason}`;
     case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
     case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
@@ -536,6 +536,12 @@ function exitOf(form) {
   return wanted.length ? { exit: Object.fromEntries(wanted.map((name) => [name, form['exit_' + name].value])) } : {};
 }
 
+function mannerOf(choice, qty) {
+  if (choice === 'hide') return { show_qty: Math.ceil(qty / 10) };
+  if (choice === 'wait') return { wait_only: true };
+  return choice && { spread_seconds: Number(choice) };
+}
+
 function updateTicket() {
   const selling = ticket.side.value === 'sell';
   const stopOnly = [...ticket.type.options].find((option) => option.value === 'stop');
@@ -560,9 +566,9 @@ function updateTicket() {
     option.disabled = type === 'market' ? waits : stops && !waits;
   }
   if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = stops ? 'gtc' : 'ioc';
-  const spreads = ticket.spread_seconds;
-  spreads.disabled = type !== 'limit' || !['day', 'gtc'].includes(ticket.time_in_force.value);
-  spreads.parentElement.hidden = spreads.disabled;
+  const { manner } = ticket;
+  manner.disabled = type !== 'limit' || !['day', 'gtc'].includes(ticket.time_in_force.value);
+  manner.parentElement.hidden = manner.disabled;
   const instrument = find(ticket.symbol.value);
   const stopHint = exits ? ' Fill in at least one price. It only ever closes a position you have.' : !stops ? '' : selling
     ? ' Sells once the bid falls to the stop price. Use it to limit a loss.'
@@ -612,7 +618,7 @@ ticket.onsubmit = async (event) => {
       account, client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
       type: ticket.type.value, qty: Number(ticket.qty.value), time_in_force: ticket.time_in_force.value,
       ...prices(ticket), ...exitOf(ticket),
-      ...(!ticket.spread_seconds.disabled && ticket.spread_seconds.value && { spread_seconds: Number(ticket.spread_seconds.value) }),
+      ...(!ticket.manner.disabled && mannerOf(ticket.manner.value, Number(ticket.qty.value))),
     });
     const failed = order.status === 'rejected';
     const status = isWaiting(order) ? `waiting for ${order.stop_price}`

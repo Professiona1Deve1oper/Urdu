@@ -36,6 +36,8 @@ pub enum Rejection {
     Holding { qty: Qty, available: i64 },
     #[error("an exit closes a position: this closes {qty} and {available} can be closed")]
     Exit { qty: Qty, available: i64 },
+    #[error("this order may only wait, but it would trade at {price} straight away")]
+    WouldTrade { price: Price },
     #[error("borrowing is limited to 3 times what the account is worth, {limit}")]
     Leverage { limit: Money },
 }

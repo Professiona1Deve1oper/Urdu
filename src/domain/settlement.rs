@@ -391,6 +391,8 @@ impl Engine {
             time_in_force: TimeInForce::Ioc,
             exit: None,
             spread_seconds: None,
+            show_qty: None,
+            wait_only: false,
             parent: None,
         };
         self.accept(order, request);

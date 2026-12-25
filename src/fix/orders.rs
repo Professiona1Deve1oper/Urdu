@@ -89,6 +89,9 @@ fn new_order(message: &Message, account: AccountId) -> Result<OrderRequest, BadF
         time_in_force,
         exit: None,
         spread_seconds: None,
+        show_qty: optional(message, 111)?,
+        // 6 stands for "participate, don't initiate".
+        wait_only: message.get(18).is_some_and(|wishes| wishes.split(' ').any(|wish| wish == "6")),
         parent: None,
     })
 }
@@ -366,6 +369,8 @@ impl<'a> Story<'a> {
             .with(40, order_type)
             .with_some(44, limit)
             .with_some(99, stop)
+            .with_some(111, request.show_qty)
+            .with_some(18, request.wait_only.then_some(6))
             .with(
                 59,
                 match request.time_in_force {

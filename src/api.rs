@@ -381,6 +381,11 @@ struct PlaceOrder {
     exit: Option<Exit>,
     /// Trades in equal pieces over this time.
     spread_seconds: Option<u32>,
+    /// Shows others only this much at a time.
+    show_qty: Option<Qty>,
+    /// Never takes what is on offer.
+    #[serde(default)]
+    wait_only: bool,
 }
 
 impl TryFrom<PlaceOrder> for OrderRequest {
@@ -422,6 +427,8 @@ impl TryFrom<PlaceOrder> for OrderRequest {
             time_in_force: body.time_in_force.unwrap_or(usual),
             exit: body.exit,
             spread_seconds: body.spread_seconds,
+            show_qty: body.show_qty,
+            wait_only: body.wait_only,
             parent: None,
         })
     }
@@ -460,6 +467,8 @@ struct OrderView {
     exit: Option<Exit>,
     parent: Option<OrderId>,
     spread_seconds: Option<u32>,
+    show_qty: Option<Qty>,
+    wait_only: bool,
     /// For stop orders: whether the stop price has been reached.
     triggered: bool,
     status: Status,
@@ -498,6 +507,8 @@ impl OrderView {
             exit: request.exit,
             parent: request.parent,
             spread_seconds: request.spread_seconds,
+            show_qty: request.show_qty,
+            wait_only: request.wait_only,
             triggered: order.is_triggered(),
             status: order.status,
             filled: order.filled,

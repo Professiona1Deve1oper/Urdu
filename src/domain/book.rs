@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
 
-use super::{AccountId, Engine, Order, OrderId, Price, Pricing, Qty, Side};
+use super::{AccountId, Engine, Order, OrderId, OrderRequest, Price, Pricing, Qty, Side};
 
 /// Where an order stands: a rank that is lower for better prices, then its place in line.
 type Place = (i64, u64, OrderId);
@@ -59,11 +59,13 @@ fn waiting_at(order: &Order) -> Option<Price> {
     }
 }
 
-/// One trade that an order can make now.
+/// Someone to trade with.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Match {
-    pub qty: Qty,
+pub(super) struct Offer {
     pub price: Price,
+    /// How much of it everyone can see. The rest only shows up once this has traded.
+    pub shown: Qty,
+    pub total: Qty,
     /// The waiting order of another account, or nothing for the simulated market.
     pub with: Option<OrderId>,
 }
@@ -86,52 +88,47 @@ pub struct Book {
 }
 
 impl Engine {
-    /// The trades an order would make now for up to `wanted`, at the best prices first.
-    pub(super) fn matches(&self, order: &Order, wanted: Qty) -> Vec<Match> {
-        let side = order.request.side;
-        let Some(quote) = self.quotes.get(&order.request.symbol) else {
-            return Vec::new();
-        };
-        let market = quote.price_for(side);
-        // Without a limit, the risk check counted on the market price and nothing worse.
-        let accepts = |price: Price| match order.pricing.limit() {
-            Some(_) => order.is_marketable_at(price),
-            None => order.is_marketable_at(price) && !is_worse(side, price, market),
-        };
-        let mut left = wanted;
-        let mut matches = Vec::new();
-        let mut take = |qty: Qty, price, with| {
-            let qty = qty.min(left);
-            left -= qty;
-            if qty > 0 {
-                matches.push(Match { qty, price, with });
-            }
-            left > 0
-        };
-        let mut is_market_next = true;
-        for id in self.books.line(&order.request.symbol, side.opposite()) {
-            let other = &self.orders[&id];
-            let price = waiting_at(other).expect("only waiting orders are in the book");
-            if is_market_next && is_worse(side, price, market) {
-                is_market_next = false;
-                if accepts(market) && !take(quote.size_for(side), market, None) {
-                    break;
-                }
-            }
-            if !accepts(price) {
-                break;
-            }
-            // Nobody trades with themselves.
-            if other.request.account != order.request.account
-                && !take(other.ready(self.now), price, Some(id))
-            {
-                break;
-            }
-        }
-        if is_market_next && accepts(market) {
-            take(quote.size_for(side), market, None);
-        }
-        matches
+    /// Everyone that `side` can trade with, in the order in which they trade. Accounts never trade
+    /// with themselves, so the orders of `account` are left out.
+    fn offers(
+        &self,
+        symbol: &str,
+        side: Side,
+        account: Option<AccountId>,
+    ) -> impl Iterator<Item = Offer> {
+        let quote = self.quotes.get(symbol);
+        let mut market = quote.map(|quote| {
+            let size = quote.size_for(side);
+            Offer { price: quote.price_for(side), shown: size, total: size, with: None }
+        });
+        let waiting = self.books.line(symbol, side.opposite()).filter_map(move |id| {
+            let order = &self.orders[&id];
+            let price = waiting_at(order).expect("only waiting orders are in the book");
+            let (shown, total) = (order.visible(self.now), order.ready(self.now));
+            let is_own = Some(order.request.account) == account;
+            (!is_own).then_some(Offer { price, shown, total, with: Some(id) })
+        });
+        let mut waiting = waiting.peekable();
+        let offers = std::iter::from_fn(move || match (waiting.peek(), market) {
+            // At the same price, the accounts go before the simulated market.
+            (Some(next), Some(offer)) if is_worse(side, next.price, offer.price) => market.take(),
+            (None, _) => market.take(),
+            _ => waiting.next(),
+        });
+        offers.filter(|offer| offer.total > 0)
+    }
+
+    /// The offers that an order accepts.
+    pub(super) fn accepted(&self, order: &Order) -> impl Iterator<Item = Offer> {
+        let OrderRequest { account, symbol, side, .. } = &order.request;
+        let market = self.quotes.get(symbol).map(|quote| quote.price_for(*side));
+        let (pricing, side) = (order.pricing, *side);
+        self.offers(symbol, side, Some(*account)).take_while(move |offer| {
+            // Without a limit, the risk check counted on the market price and nothing worse.
+            let is_covered = pricing.limit().is_some()
+                || market.is_some_and(|market| !is_worse(side, offer.price, market));
+            is_covered && pricing.accepts(side, offer.price)
+        })
     }
 
     /// A customer comes in and trades with the waiting orders that beat the simulated market.
@@ -143,21 +140,17 @@ impl Engine {
         // An order that is even better than the other side of the market trades with that anyway.
         let (market, other) = (quote.price_for(side), quote.price_for(side.opposite()));
         let mut left = qty;
-        let mut trades = Vec::new();
-        for id in self.books.line(symbol, side.opposite()) {
-            let order = &self.orders[&id];
-            let price = waiting_at(order).expect("only waiting orders are in the book");
-            if is_worse(side, price, market) || left == 0 {
+        while left > 0 {
+            let next = self
+                .offers(symbol, side, None)
+                .take_while(|offer| !is_worse(side, offer.price, market))
+                .find(|offer| offer.with.is_some() && is_worse(side, offer.price, other));
+            let Some(Offer { price, shown, with: Some(order), .. }) = next else {
                 break;
-            }
-            if is_worse(side, price, other) {
-                let qty = order.ready(self.now).min(left);
-                left -= qty;
-                trades.push((id, qty, price));
-            }
-        }
-        for (id, qty, price) in trades.into_iter().filter(|(_, qty, _)| *qty > 0) {
-            self.fill(id, qty, price, None, true);
+            };
+            let qty = shown.min(left);
+            left -= qty;
+            self.fill(order, qty, price, None, true);
         }
         qty - left
     }
@@ -193,7 +186,7 @@ impl Engine {
             add(market, quote.size_for(side.opposite()), 0);
             for id in self.books.line(symbol, side) {
                 let order = &self.orders[&id];
-                let qty = order.ready(self.now);
+                let qty = order.visible(self.now);
                 let is_own = Some(order.request.account) == account;
                 let price = waiting_at(order).expect("only waiting orders are in the book");
                 if add(price, qty, if is_own { qty } else { 0 }) > depth {
