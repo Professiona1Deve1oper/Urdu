@@ -44,7 +44,7 @@
   tbody tr { border-top: 1px solid var(--line); }
   .n { text-align: right; }
   .quiet { color: var(--quiet); }
-  .reason { white-space: normal; min-width: 170px; color: var(--quiet); font-size: 13px; }
+  .reason { white-space: normal; min-width: 120px; color: var(--quiet); font-size: 13px; }
   .up, .buy { color: var(--buy); }
   .down, .sell { color: var(--sell); }
   .empty { padding: 18px 14px; color: var(--quiet); }
@@ -130,6 +130,7 @@
   <strong id="date"></strong>
   <select id="accounts" aria-label="Account"></select>
   <button id="end-day" title="Settles profits, interest and expiries, then moves to the next business day">End day</button>
+  <button id="end-week" title="Ends five business days in a row">Skip a week</button>
   <button id="halt">Halt trading</button>
 </header>
 <p id="halted" role="status" hidden></p>
@@ -243,6 +244,11 @@
         <p class="note-line" id="scenario-result" role="status"></p>
       </div>
       <div id="activity" role="tabpanel"></div>
+      <div id="performance" role="tabpanel">
+        <div id="performance-totals"></div>
+        <div class="pad"><div id="equity"></div></div>
+        <div class="scroll" id="days"></div>
+      </div>
     </section>
   </div>
 </main>

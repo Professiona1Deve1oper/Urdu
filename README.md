@@ -50,7 +50,8 @@ is limited to 3 times what the account is worth.
 **The calendar.** The first day is 4 January 2027, and a day lasts until you press **End day**. Then
 day orders expire, futures and currencies pay their profit or loss in cash, expired contracts pay out,
 coupons are paid, repos end, and the date moves to the next business day. New contracts replace
-expired ones.
+expired ones. Prices also move overnight, so a day can start with a jump. The performance tab shows
+how the account has done day by day.
 
 **Risk.** The risk tab estimates what you would gain or lose if one thing moved, or on a day like a
 stock market crash. You can estimate a scenario of your own, or really make it happen.
@@ -131,12 +132,13 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}` | Cash, profit and positions |
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
 | `GET /api/accounts/{id}/activity` | Settlements, coupons, repos and margin calls, newest first |
+| `GET /api/accounts/{id}/performance` | The value at the end of each day, with the best and worst days |
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
 | `GET /api/repos?account=1`, `POST /api/repos` | List or agree repos |
 | `GET /api/market` | The date, the yield curve and every product with its prices |
 | `POST /api/market/shock` | Really move the market, with the same body as a scenario |
-| `POST /api/day/end` | End the day |
+| `POST /api/day/end?days=1` | End one or more days, at most 31 |
 | `GET /api/chart?account=1&symbol=NOVA` | The last 15 minutes of prices, with your trades and open orders |
 | `GET /api/bot`, `POST /api/bot/start`, `.../stop` | See, start or stop the trading bot |
 

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AccountId, Date, Instrument, Limits, Money, OrderId, OrderRequest, Price, Pricing, Qty, Repo,
-    RepoId,
+    RepoId, Statement,
 };
 
 /// Everything that can happen. The journal of these events is the system of record.
@@ -11,6 +11,8 @@ use super::{
 #[rustfmt::skip]
 pub enum Event {
     DayStarted { date: Date },
+    /// Written for every account at the end of a day.
+    DayClosed { account: AccountId, statement: Statement },
     InstrumentListed { instrument: Instrument },
     InstrumentDelisted { symbol: String },
 

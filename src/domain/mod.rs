@@ -10,6 +10,7 @@ mod quote;
 mod repo;
 mod risk;
 mod settlement;
+mod statement;
 mod summary;
 
 pub use account::{Account, Limits, Position};
@@ -22,6 +23,7 @@ pub use order::{Exit, Order, OrderId, OrderRequest, Pricing, Side, Status, TimeI
 pub use quote::{CurvePoint, Quote, Rates, RepoRate};
 pub use repo::{Direction, Repo, RepoId};
 pub use risk::Rejection;
+pub use statement::Statement;
 pub use summary::{AccountSummary, PositionSummary};
 
 pub type AccountId = u64;

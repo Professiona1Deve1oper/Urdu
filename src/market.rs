@@ -433,13 +433,7 @@ pub fn tick(engine: &mut Engine) {
         let (low, high) = limits(symbol);
         *spot = (*spot * (1.0 + step)).clamp(low, high);
     }
-    // The whole curve shifts and tilts, and is slowly pulled back to where it started.
-    let (shift, tilt) = (draw(0.006), draw(0.003));
-    for (point, (_, usual)) in view.curve.iter_mut().zip(FIRST_CURVE) {
-        let pull = (usual - point.rate) * 0.0002;
-        point.rate += shift + tilt * (point.years / 5.0).ln() / 3.0 + pull;
-        point.rate = point.rate.clamp(LOWEST_RATE, HIGHEST_RATE);
-    }
+    move_curve(&mut view.curve, draw(0.006), draw(0.003), 0.0002);
     publish(engine, &view);
 }
 
@@ -492,11 +486,50 @@ fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {
     Rates { curve, repo }
 }
 
-/// Ends the day, and lists new contracts in place of those that expired.
+/// Ends the day, and lists new contracts in place of those that expired. Prices keep moving while
+/// the market is closed, so the next day starts with a jump.
 pub fn next_day(engine: &mut Engine) -> Result<Date, Error> {
     let date = engine.end_day();
     list_products(engine)?;
+    overnight(engine);
     Ok(date)
+}
+
+/// Moves everything by about as much as real markets do in a day.
+fn overnight(engine: &mut Engine) {
+    let mut view = View::of(engine);
+    let daily = |yearly: f64| yearly / 252.0_f64.sqrt() * normal_draw();
+    let mood = normal_draw();
+    for (symbol, spot) in &mut view.spots {
+        let step = match STOCKS.iter().find(|stock| stock.0 == symbol) {
+            // Half of a stock's risk is shared with all others.
+            Some(stock) => {
+                (daily(stock.3) + stock.3 / 252.0_f64.sqrt() * mood)
+                    * std::f64::consts::FRAC_1_SQRT_2
+            }
+            None if symbol == OIL => daily(0.35),
+            None => daily(0.08),
+        };
+        let (low, high) = limits(symbol);
+        *spot = (*spot * step.exp()).clamp(low, high);
+    }
+    let (shift, tilt) = (normal_draw() * 0.05, normal_draw() * 0.02);
+    move_curve(&mut view.curve, shift, tilt, 0.01);
+    publish(engine, &view);
+}
+
+/// Shifts and tilts the whole curve, and pulls it back a little to where it started.
+fn move_curve(curve: &mut [CurvePoint], shift: f64, tilt: f64, pull: f64) {
+    for (point, (_, usual)) in curve.iter_mut().zip(FIRST_CURVE) {
+        let step = shift + tilt * (point.years / 5.0).ln() / 3.0 + pull * (usual - point.rate);
+        point.rate = (point.rate + step).clamp(LOWEST_RATE, HIGHEST_RATE);
+    }
+}
+
+/// A random number from the standard normal distribution (the Box-Muller method).
+fn normal_draw() -> f64 {
+    let radius = (-2.0 * (1.0 - fastrand::f64()).ln()).sqrt();
+    radius * (std::f64::consts::TAU * fastrand::f64()).cos()
 }
 
 pub async fn run(desk: Desk, bot: SharedBot, history: SharedHistory, every: Duration) {

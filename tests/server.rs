@@ -281,6 +281,14 @@ async fn repos_risk_and_the_calendar_work_over_http() {
     let (_, day) = send(&app, "POST", "/api/day/end", Value::Null).await;
     assert_eq!(day["date"], "2027-01-05");
     assert_eq!(get(&app, "/api/repos?account=1").await, json!([]));
+    let (_, day) = send(&app, "POST", "/api/day/end?days=5", Value::Null).await;
+    assert_eq!(day["date"], "2027-01-12");
+    let (status, _) = send(&app, "POST", "/api/day/end?days=999", Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let performance = get(&app, "/api/accounts/1/performance").await;
+    assert_eq!(performance["days"].as_array().unwrap().len(), 6);
+    assert_eq!(performance["days"][0]["date"], "2027-01-04");
+    assert!(performance["volatility"].is_number());
     let activity = get(&app, "/api/accounts/1/activity").await;
     assert_eq!(activity[0]["event"]["type"], "repo_closed");
 }

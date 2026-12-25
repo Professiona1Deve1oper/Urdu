@@ -11,7 +11,7 @@ use thiserror::Error;
 use super::{
     Account, AccountId, Date, Event, Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest,
     Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side,
-    Status, TimeInForce,
+    Statement, Status, TimeInForce,
     margin::{Pending, Terms},
     risk::{self, Standing},
 };
@@ -57,6 +57,7 @@ pub struct Engine {
     orders: BTreeMap<OrderId, Order>,
     history: HashMap<OrderId, Vec<Recorded>>,
     activity: HashMap<AccountId, Vec<Recorded>>,
+    statements: HashMap<AccountId, Vec<Statement>>,
     by_client_id: HashMap<(AccountId, String), OrderId>,
     by_account: HashMap<AccountId, Vec<OrderId>>,
     open_by_account: HashMap<AccountId, BTreeSet<OrderId>>,
@@ -557,6 +558,11 @@ impl Engine {
         self.activity.get(&account).map_or(&[], Vec::as_slice)
     }
 
+    /// One statement for each day that has ended, oldest first.
+    pub fn statements(&self, account: AccountId) -> &[Statement] {
+        self.statements.get(&account).map_or(&[], Vec::as_slice)
+    }
+
     /// An account's orders, newest first.
     pub fn orders(&self, account: AccountId) -> impl ExactSizeIterator<Item = &Order> {
         let ids = self.by_account.get(&account).map_or(&[][..], Vec::as_slice);
@@ -615,6 +621,9 @@ impl Engine {
         self.seq = recorded.seq;
         match &recorded.event {
             Event::DayStarted { date } => self.date = *date,
+            Event::DayClosed { account, statement } => {
+                self.statements.entry(*account).or_default().push(*statement);
+            }
             Event::InstrumentListed { instrument } => {
                 self.instruments.insert(instrument.symbol.clone(), instrument.clone());
             }

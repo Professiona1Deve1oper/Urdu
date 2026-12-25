@@ -2,7 +2,7 @@
 
 use super::{
     AccountId, Date, Direction, Engine, Error, Event, Money, OptionKind, OrderRequest, Price,
-    Pricing, Product, Qty, Quote, Rejection, Repo, RepoId, RepoRate, Side, TimeInForce,
+    Pricing, Product, Qty, Quote, Rejection, Repo, RepoId, RepoRate, Side, Statement, TimeInForce,
     engine::{conflict, invalid, is_bond},
 };
 
@@ -48,6 +48,19 @@ impl Engine {
             if let Some(price) = self.settlement_price(&symbol) {
                 self.record(Event::PositionSettled { account, symbol, price });
             }
+        }
+
+        for account in self.account_ids() {
+            let summary = self.summary(account).expect("the account exists");
+            let statement = Statement {
+                date: today,
+                equity: summary.equity,
+                realized: summary.realized,
+                unrealized: summary.unrealized,
+                interest: summary.interest,
+                fees: summary.account.fees,
+            };
+            self.record(Event::DayClosed { account, statement });
         }
 
         let next = today.next_business_day();

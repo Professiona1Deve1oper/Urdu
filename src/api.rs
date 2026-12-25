@@ -25,12 +25,14 @@ use crate::{
         RepoId, Side, Status, TimeInForce,
     },
     market::{self, BondFigures, Point, SharedHistory, Shock, Theory, View},
+    performance::{self, Performance},
     pricing::Greeks,
     scenario::{self, RiskReport},
 };
 
 const DEFAULT_PAGE: usize = 50;
 const MAX_PAGE: usize = 500;
+const MAX_DAYS: u32 = 31;
 
 #[derive(Clone, FromRef)]
 struct App {
@@ -58,6 +60,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/resume", post(resume))
         .route("/api/accounts/{id}/activity", get(activity))
         .route("/api/accounts/{id}/risk", get(risk))
+        .route("/api/accounts/{id}/performance", get(performance))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
         .route("/api/repos", get(repos).post(open_repo))
         .route("/api/orders", get(orders).post(place))
@@ -706,6 +709,11 @@ async fn activity(State(desk): State<Desk>, id: Id) -> ApiResult<Json<Vec<Record
     Ok(Json(list))
 }
 
+async fn performance(State(desk): State<Desk>, id: Id) -> ApiResult<Json<Performance>> {
+    let Path(id) = id?;
+    Ok(Json(desk.call(move |engine| performance::of(engine, id)).await??))
+}
+
 async fn risk(State(desk): State<Desk>, id: Id) -> ApiResult<Json<RiskReport>> {
     let Path(id) = id?;
     Ok(Json(desk.call(move |engine| scenario::report(engine, id)).await??))
@@ -800,8 +808,29 @@ async fn shock_market(State(desk): State<Desk>, body: Body<Shock>) -> ApiResult<
     Ok(Json(json!({ "status": "ok" })).into_response())
 }
 
-async fn end_day(State(desk): State<Desk>) -> ApiResult<Response> {
-    let date = desk.call(market::next_day).await??;
+#[derive(Deserialize)]
+struct EndDay {
+    /// How many business days to skip ahead.
+    days: Option<u32>,
+}
+
+async fn end_day(
+    State(desk): State<Desk>,
+    query: Result<Query<EndDay>, QueryRejection>,
+) -> ApiResult<Response> {
+    let days = query?.0.days.unwrap_or(1);
+    if !(1..=MAX_DAYS).contains(&days) {
+        let message = format!("choose between 1 and {MAX_DAYS} days");
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, message));
+    }
+    let date = desk
+        .call(move |engine| {
+            for _ in 1..days {
+                market::next_day(engine)?;
+            }
+            market::next_day(engine)
+        })
+        .await??;
     Ok(Json(json!({ "date": date })).into_response())
 }
 

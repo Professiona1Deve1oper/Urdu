@@ -245,7 +245,6 @@ ticket.symbol.onchange = () => chartSymbol(ticket.symbol.value);
 $('chart-table').ontoggle = () => refresh();
 
 function showAccount(a) {
-  const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
   show('totals', el('dl', 'totals-row',
     total('Total value', amount(a.equity)),
     total('Free to use', amount(a.buying_power), trend(a.buying_power) === 'down' ? 'down' : ''),
@@ -467,9 +466,11 @@ ticket.onsubmit = async (event) => {
 $('accounts').onchange = (event) => { account = Number(event.target.value); refresh(); };
 $('filter').onchange = refresh;
 $('close-details').onclick = () => $('details').close();
-$('end-day').onclick = () => {
-  if (confirm('End the day? This expires day orders, settles futures, options, interest and repos, and moves every account to the next business day.')) act(() => api('POST', '/day/end'));
+const endDays = (days, question) => () => {
+  if (confirm(question + ' This expires day orders, settles futures, options, interest and repos, and moves every account ahead. Prices also move overnight.')) act(() => api('POST', '/day/end?days=' + days));
 };
+$('end-day').onclick = endDays(1, 'End the day?');
+$('end-week').onclick = endDays(5, 'Skip five business days?');
 $('halt').onclick = () => act(() => $('halt').dataset.halted
   ? api('POST', `/accounts/${account}/resume`)
   : api('POST', `/accounts/${account}/halt`, {}));
@@ -568,7 +569,33 @@ function showActivity(list) {
   show('activity', el('ol', 'log', ...items));
 }
 
-const PANELS = [['positions', 'Positions'], ['orders', 'Orders'], ['repos', 'Repo desk'], ['risk', 'Risk'], ['activity', 'Activity']];
+const percentText = (number) => (number > 0 ? '+' : '') + number.toFixed(2) + '%';
+const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
+function showPerformance({ days, best, worst, total_return, largest_fall, volatility }) {
+  const change = (d) => (d ? `${signed(d.change)} (${percentText(d.percent)})` : '–');
+  show('performance-totals', el('dl', 'totals-row',
+    total('Return so far', percentText(total_return), profitClass(total_return)),
+    total('Largest fall', largest_fall.toFixed(2) + '%'),
+    total('Yearly volatility', volatility === null ? 'After 5 days' : volatility.toFixed(1) + '%'),
+    total('Best day', change(best)), total('Worst day', change(worst))));
+  const at = (d) => new Date(d.date + 'T12:00').getTime();
+  const short = (x) => new Date(x).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const points = days.map((d) => ({ x: at(d), y: Number(d.equity), text: amount(d.equity).split('.')[0] }));
+  const every = Math.ceil(points.length / 8);
+  $('equity').hidden = points.length < 2;
+  if (points.length > 1) {
+    lineChart($('equity'), {
+      label: 'Total value at the end of each day', points, xText: (x) => day(new Date(x).toISOString().slice(0, 10)),
+      xTicks: () => points.filter((_, i) => (points.length - 1 - i) % every === 0).map((p) => ({ x: p.x, text: short(p.x) })),
+      yText: (y) => `${(y / 1000).toLocaleString('en-US', { maximumFractionDigits: 1 })}k`,
+    });
+  }
+  table('days', ['Day', '#Total value', '#Change', '#Percent'], [...days].reverse().slice(0, 60).map((d) => el('tr', '',
+    cell(day(d.date)), cell(amount(d.equity), 'n'), cell(signed(d.change), 'n ' + trend(d.change)), cell(percentText(d.percent), 'n'))),
+  'No days have ended yet. Press End day to finish the first one.');
+}
+
+const PANELS = [['positions', 'Positions'], ['orders', 'Orders'], ['repos', 'Repo desk'], ['risk', 'Risk'], ['performance', 'Performance'], ['activity', 'Activity']];
 function showPanel(id) {
   for (const [name] of PANELS) $(name).hidden = name !== id;
   $('filter').hidden = id !== 'orders';
@@ -583,7 +610,7 @@ async function refresh() {
   if (wanted === null) return;
   try {
     const panel = $('panels').dataset.value;
-    const extra = { repos: ['/repos?account=' + wanted, showRepos], risk: [`/accounts/${wanted}/risk`, showRisk], activity: [`/accounts/${wanted}/activity`, showActivity] }[panel];
+    const extra = { repos: ['/repos?account=' + wanted, showRepos], risk: [`/accounts/${wanted}/risk`, showRisk], performance: [`/accounts/${wanted}/performance`, showPerformance], activity: [`/accounts/${wanted}/activity`, showActivity] }[panel];
     const [latest, bot, summary, orders, details] = await Promise.all([
       api('GET', '/market'), api('GET', '/bot'), api('GET', '/accounts/' + wanted),
       api('GET', `/orders?account=${wanted}&open=${$('filter').value}`), extra && api('GET', extra[0]),

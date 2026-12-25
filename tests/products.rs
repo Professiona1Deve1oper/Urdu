@@ -533,5 +533,6 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     assert!(replayed.orders(desk.account).eq(desk.engine.orders(desk.account)));
     assert!(replayed.repos(desk.account).eq(desk.engine.repos(desk.account)));
     assert_eq!(replayed.date(), desk.engine.date());
+    assert_eq!(replayed.statements(desk.account), desk.engine.statements(desk.account));
     kinds
 }
