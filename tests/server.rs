@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use urdu::{
     api,
+    bot::SharedBot,
     desk::Desk,
     domain::{Limits, Money},
     journal::Journal,
@@ -19,7 +20,7 @@ use urdu::{
 };
 
 fn start(path: &Path) -> Router {
-    api::router(Desk::start(Journal::open(path).unwrap()).unwrap())
+    api::router(Desk::start(Journal::open(path).unwrap()).unwrap(), SharedBot::default())
 }
 
 async fn start_new(path: &Path) -> Router {
@@ -30,7 +31,7 @@ async fn start_new(path: &Path) -> Router {
     })
     .await
     .unwrap();
-    api::router(desk)
+    api::router(desk, SharedBot::default())
 }
 
 async fn send(app: &Router, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
@@ -106,6 +107,20 @@ async fn errors_have_a_fitting_status_and_a_message() {
         assert_eq!(status.as_u16(), expected, "{method} {path}: {answer}");
         assert!(answer["error"].is_string(), "{method} {path}: {answer}");
     }
+}
+
+#[tokio::test]
+async fn the_bot_starts_and_stops_with_an_account_of_its_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    assert_eq!(get(&app, "/api/bot").await["running"], false);
+    for _ in 0..2 {
+        let (_, bot) = send(&app, "POST", "/api/bot/start", Value::Null).await;
+        assert_eq!((&bot["running"], &bot["account"]), (&json!(true), &json!(2)));
+        let (_, bot) = send(&app, "POST", "/api/bot/stop", Value::Null).await;
+        assert_eq!(bot["running"], false);
+    }
+    assert_eq!(get(&app, "/api/accounts").await.as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]

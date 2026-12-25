@@ -59,6 +59,14 @@ that catches typing mistakes. Open orders reserve their cash, fees included, or 
 **Accounts.** These are cash accounts: no borrowing and no short selling. Profit uses average cost.
 Fees default to 0.05%, rounded up to a cent per order.
 
+**Trading bot.** An optional bot with its own account, started from the trading screen. It compares
+the average price of the last 20 seconds with that of the last 60. When the short average rises above
+the long one it buys about 5,000.00 of shares, and when it falls back below, it sells. A stop order 1%
+below cost protects each position. The bot passes the same risk checks as you do, and halting its
+account stops it. It is there to show how a strategy uses the system, not to make money: simulated
+prices move at random, so there are no real trends to find, and every trade costs fees. In 40
+simulated runs of 4 hours it lost money every time, about 5.8% on average, mostly to fees.
+
 ## API
 
 Prices and amounts are text, such as `"187.40"`, so they are never rounded.
@@ -74,6 +82,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}` | Cash, profit and positions |
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
 | `GET /api/quotes` | Current prices |
+| `GET /api/bot`, `POST /api/bot/start`, `.../stop` | See, start or stop the trading bot |
 | `POST /api/session/close` | End the day and expire day orders |
 
 ```bash
@@ -93,6 +102,7 @@ it is safe to retry. An order that fails a risk check is still recorded: it come
 - `src/desk.rs` runs the engine on one thread, so two orders can never spend the same cash.
 - `src/journal.rs` saves every event in SQLite. No order is confirmed before it is on disk, and
   replaying the events at startup rebuilds everything.
+- `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, and `src/api.rs` is the HTTP interface.
 
 ## Tests

@@ -5,7 +5,7 @@
 use axum::{
     Json, Router,
     extract::{
-        Path, Query, Request, State,
+        FromRef, Path, Query, Request, State,
         rejection::{JsonRejection, PathRejection, QueryRejection},
     },
     http::{HeaderMap, Method, StatusCode, header},
@@ -17,22 +17,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
+    bot::{Bot, SharedBot},
     desk::{Desk, Stopped},
     domain::{
-        AccountId, AccountSummary, Amendment, Error, Limits, Money, Order, OrderId, OrderRequest,
-        Price, Pricing, Qty, Quote, Recorded, Side, Status, TimeInForce,
+        AccountId, AccountSummary, Amendment, Engine, Error, Limits, Money, Order, OrderId,
+        OrderRequest, Price, Pricing, Qty, Quote, Recorded, Side, Status, TimeInForce,
     },
 };
 
 const DEFAULT_PAGE: usize = 50;
 const MAX_PAGE: usize = 500;
 
-pub fn router(desk: Desk) -> Router {
+#[derive(Clone, FromRef)]
+struct App {
+    desk: Desk,
+    bot: SharedBot,
+}
+
+pub fn router(desk: Desk, bot: SharedBot) -> Router {
     Router::new()
         .route("/", get(|| async { Html(include_str!("../static/index.html")) }))
         .route("/health", get(health))
         .route("/api/quotes", get(quotes))
         .route("/api/session/close", post(close_session))
+        .route("/api/bot", get(bot_status))
+        .route("/api/bot/start", post(start_bot))
+        .route("/api/bot/stop", post(stop_bot))
         .route("/api/accounts", get(accounts).post(open_account))
         .route("/api/accounts/{id}", get(account))
         .route("/api/accounts/{id}/halt", post(halt))
@@ -41,7 +51,7 @@ pub fn router(desk: Desk) -> Router {
         .route("/api/orders/{id}", get(order).patch(amend))
         .route("/api/orders/{id}/cancel", post(cancel))
         .layer(middleware::from_fn(same_origin))
-        .with_state(desk)
+        .with_state(App { desk, bot })
 }
 
 /// Stops other websites open in the trader's browser from sending orders to this server.
@@ -394,7 +404,7 @@ impl OrderView {
         }
     }
 
-    fn find(engine: &crate::domain::Engine, id: OrderId) -> Result<Self, Error> {
+    fn find(engine: &Engine, id: OrderId) -> Result<Self, Error> {
         Ok(OrderView::new(engine.order(id)?, engine.order_history(id)))
     }
 }
@@ -470,6 +480,50 @@ async fn cancel(State(desk): State<Desk>, id: Id) -> ApiResult<Json<OrderView>> 
         })
         .await??;
     Ok(Json(order))
+}
+
+// ---- Trading bot ----
+
+#[derive(Serialize)]
+struct BotView {
+    running: bool,
+    account: Option<AccountId>,
+    /// How many more prices it needs, one a second, before it can trade.
+    prices_needed: usize,
+}
+
+/// Works with the bot on the engine thread, between two price changes.
+async fn with_bot(
+    app: App,
+    work: impl FnOnce(&mut Bot, &mut Engine) -> Result<(), Error> + Send + 'static,
+) -> ApiResult<Json<BotView>> {
+    let App { desk, bot } = app;
+    let view = desk
+        .call(move |engine| {
+            let mut bot = bot.lock().expect("the bot never panics");
+            work(&mut bot, engine)?;
+            let account = bot.account();
+            let prices_needed = bot.prices_needed();
+            Ok::<_, Error>(BotView { running: account.is_some(), account, prices_needed })
+        })
+        .await??;
+    Ok(Json(view))
+}
+
+async fn bot_status(State(app): State<App>) -> ApiResult<Json<BotView>> {
+    with_bot(app, |_, _| Ok(())).await
+}
+
+async fn start_bot(State(app): State<App>) -> ApiResult<Json<BotView>> {
+    with_bot(app, |bot, engine| bot.start(engine).map(drop)).await
+}
+
+async fn stop_bot(State(app): State<App>) -> ApiResult<Json<BotView>> {
+    with_bot(app, |bot, _| {
+        bot.stop();
+        Ok(())
+    })
+    .await
 }
 
 // ---- Market and server ----

@@ -2,6 +2,7 @@ use std::{env, error::Error, net::SocketAddr, path::PathBuf, time::Duration};
 
 use urdu::{
     api,
+    bot::SharedBot,
     desk::Desk,
     domain::{Engine, Limits, Money},
     journal::Journal,
@@ -19,11 +20,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let desk = Desk::start(Journal::open(&path)?)?;
     desk.call(prepare).await??;
-    tokio::spawn(market::run(desk.clone(), Duration::from_secs(1)));
+    let bot = SharedBot::default();
+    tokio::spawn(market::run(desk.clone(), bot.clone(), Duration::from_secs(1)));
 
     let listener = tokio::net::TcpListener::bind(address).await?;
     println!("Urdu is running at http://{}", listener.local_addr()?);
-    axum::serve(listener, api::router(desk))
+    axum::serve(listener, api::router(desk, bot))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

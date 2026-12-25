@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::{
+    bot::SharedBot,
     desk::{Desk, Stopped},
     domain::{Engine, Price, Quote},
 };
@@ -53,12 +54,21 @@ pub fn tick(engine: &mut Engine) {
     }
 }
 
-pub async fn run(desk: Desk, every: Duration) {
+pub async fn run(desk: Desk, bot: SharedBot, every: Duration) {
     let mut timer = tokio::time::interval(every);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
-        if let Err(Stopped) = desk.call(tick).await {
+        let bot = bot.clone();
+        let next = desk.call(move |engine| {
+            tick(engine);
+            let mut bot = bot.lock().expect("the bot never panics");
+            if let Err(error) = bot.on_quotes(engine) {
+                eprintln!("the trading bot was stopped: {error}");
+                bot.stop();
+            }
+        });
+        if let Err(Stopped) = next.await {
             return;
         }
     }

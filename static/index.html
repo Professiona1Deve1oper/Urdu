@@ -66,6 +66,8 @@
   #message { min-height: 1.45em; margin: 0; }
   #hint { margin: 0; font-size: 13px; }
   #halted { margin: 0; padding: 9px 20px; background: var(--sell); color: var(--on-side); font-weight: 600; }
+  .bot { padding: 12px 14px; }
+  .bot p { margin: 0 0 8px; }
   .small { padding: 2px 8px; font-size: 13px; }
   dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 18px; width: min(560px, 92vw); }
   dialog::backdrop { background: rgb(0 0 0 / .45); }
@@ -118,6 +120,14 @@
         <button class="submit wide">Buy</button>
         <p id="message" class="wide" role="status"></p>
       </form>
+    </section>
+    <section>
+      <div class="head"><h2>Trading bot</h2><button id="bot">Start bot</button></div>
+      <div class="bot">
+        <p>Buys when a price starts trending up and sells when the trend ends. It trades on its own account and protects each position with a stop order.</p>
+        <p class="quiet" id="bot-status"></p>
+        <button id="bot-account" class="small" hidden>Show its account</button>
+      </div>
     </section>
   </div>
   <div class="column">
@@ -393,15 +403,37 @@ $('halt').onclick = () => act(() => $('halt').dataset.halted
   ? api('POST', `/accounts/${account}/resume`)
   : api('POST', `/accounts/${account}/halt`, {}));
 
+function showBot(bot) {
+  const status = !bot.running ? 'Stopped.'
+    : bot.prices_needed ? `Watching prices. It can trade in ${bot.prices_needed} seconds.`
+    : 'Running, and looking for trends.';
+  $('bot').textContent = bot.running ? 'Stop bot' : 'Start bot';
+  $('bot').dataset.running = bot.running ? 'yes' : '';
+  $('bot-status').textContent = status;
+  $('bot-account').hidden = !bot.running || bot.account === account;
+  $('bot-account').onclick = () => { account = bot.account; $('accounts').value = account; refresh(); };
+}
+$('bot').onclick = () => act(async () => {
+  await api('POST', $('bot').dataset.running ? '/bot/stop' : '/bot/start');
+  await loadAccounts();
+});
+
+async function loadAccounts() {
+  const accounts = await api('GET', '/accounts');
+  account ??= accounts[0].id;
+  $('accounts').replaceChildren(...accounts.map((a) => new Option(a.name, a.id, false, a.id === account)));
+}
+
 async function refresh() {
   const wanted = account;
   try {
-    const [quotes, summary, orders] = await Promise.all([
-      api('GET', '/quotes'), api('GET', '/accounts/' + wanted),
+    const [quotes, bot, summary, orders] = await Promise.all([
+      api('GET', '/quotes'), api('GET', '/bot'), api('GET', '/accounts/' + wanted),
       api('GET', `/orders?account=${wanted}&open=${$('filter').value}`),
     ]);
     if (wanted !== account) return;
     showQuotes(quotes);
+    showBot(bot);
     showAccount(summary);
     showOrders(orders);
     document.title = 'Urdu';
@@ -413,9 +445,7 @@ async function refresh() {
 }
 
 async function start() {
-  const accounts = await api('GET', '/accounts');
-  $('accounts').replaceChildren(...accounts.map((a) => new Option(a.name, a.id)));
-  account = accounts[0].id;
+  await loadAccounts();
   updateTicket();
   await refresh();
   setInterval(refresh, 1000);
