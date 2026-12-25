@@ -89,12 +89,12 @@ pub struct Book {
 
 impl Engine {
     /// Everyone that `side` can trade with, in the order in which they trade. Accounts never trade
-    /// with themselves, so the orders of `account` are left out.
+    /// with themselves, so the orders of `accounts` are left out.
     fn offers(
         &self,
         symbol: &str,
         side: Side,
-        account: Option<AccountId>,
+        accounts: Vec<AccountId>,
     ) -> impl Iterator<Item = Offer> {
         let quote = self.quotes.get(symbol);
         let mut market = quote.map(|quote| {
@@ -104,9 +104,21 @@ impl Engine {
         let waiting = self.books.line(symbol, side.opposite()).filter_map(move |id| {
             let order = &self.orders[&id];
             let price = waiting_at(order).expect("only waiting orders are in the book");
-            let (shown, total) = (order.visible(self.now), order.ready(self.now));
-            let is_own = Some(order.request.account) == account;
-            (!is_own).then_some(Offer { price, shown, total, with: Some(id) })
+            if order.request.block.is_none() {
+                let (shown, total) = (order.visible(self.now), order.ready(self.now));
+                let is_own = accounts.contains(&order.request.account);
+                return (!is_own).then_some(Offer { price, shown, total, with: Some(id) });
+            }
+            // A block is one offer, made in the name of its first order.
+            let partners = self.partners(order);
+            let is_own = |id: &OrderId| accounts.contains(&self.orders[id].request.account);
+            let left = self.left_of_block(order);
+            (partners[0] == id && !partners.iter().any(is_own)).then_some(Offer {
+                price,
+                shown: left,
+                total: left,
+                with: Some(id),
+            })
         });
         let mut waiting = waiting.peekable();
         let offers = std::iter::from_fn(move || match (waiting.peek(), market) {
@@ -120,10 +132,16 @@ impl Engine {
 
     /// The offers that an order accepts.
     pub(super) fn accepted(&self, order: &Order) -> impl Iterator<Item = Offer> {
-        let OrderRequest { account, symbol, side, .. } = &order.request;
+        let OrderRequest { symbol, side, .. } = &order.request;
+        let own = match order.request.block {
+            Some(_) => {
+                self.partners(order).iter().map(|id| self.orders[id].request.account).collect()
+            }
+            None => vec![order.request.account],
+        };
         let market = self.quotes.get(symbol).map(|quote| quote.price_for(*side));
         let (pricing, side) = (order.pricing, *side);
-        self.offers(symbol, side, Some(*account)).take_while(move |offer| {
+        self.offers(symbol, side, own).take_while(move |offer| {
             // Without a limit, the risk check counted on the market price and nothing worse.
             let is_covered = pricing.limit().is_some()
                 || market.is_some_and(|market| !is_worse(side, offer.price, market));
@@ -142,7 +160,7 @@ impl Engine {
         let mut left = qty;
         while left > 0 {
             let next = self
-                .offers(symbol, side, None)
+                .offers(symbol, side, Vec::new())
                 .take_while(|offer| !is_worse(side, offer.price, market))
                 .find(|offer| offer.with.is_some() && is_worse(side, offer.price, other));
             let Some(Offer { price, shown, with: Some(order), .. }) = next else {

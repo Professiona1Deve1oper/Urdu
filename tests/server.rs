@@ -201,6 +201,28 @@ async fn accounts_trade_with_each_other_over_http() {
 }
 
 #[tokio::test]
+async fn a_block_is_placed_over_http() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let second = json!({ "name": "Second", "deposit": "100000.00" });
+    send(&app, "POST", "/api/accounts", second).await;
+    let block = |qty| {
+        json!({
+            "client_order_id": "b", "symbol": "NOVA", "side": "buy", "type": "limit",
+            "limit_price": "150.00",
+            "shares": [{ "account": 1, "qty": 10 }, { "account": 2, "qty": qty }]
+        })
+    };
+    let (status, orders) = send(&app, "POST", "/api/blocks", block(20)).await;
+    assert_eq!(status, StatusCode::CREATED, "{orders}");
+    assert_eq!((&orders[1]["account"], &orders[1]["qty"]), (&json!(2), &json!(20)));
+    assert_eq!((&orders[0]["block"], &orders[1]["block"]), (&json!(1), &json!(1)));
+    assert_eq!(send(&app, "POST", "/api/blocks", block(20)).await.1, orders);
+    let (status, _) = send(&app, "POST", "/api/blocks", block(21)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn other_websites_cannot_send_orders() {
     let folder = tempfile::tempdir().unwrap();
     let app = start_new(&folder.path().join("urdu.db")).await;

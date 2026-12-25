@@ -393,6 +393,7 @@ impl Engine {
             spread_seconds: None,
             show_qty: None,
             wait_only: false,
+            block: None,
             parent: None,
         };
         self.accept(order, request);

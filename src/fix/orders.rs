@@ -92,6 +92,7 @@ fn new_order(message: &Message, account: AccountId) -> Result<OrderRequest, BadF
         show_qty: optional(message, 111)?,
         // 6 stands for "participate, don't initiate".
         wait_only: message.get(18).is_some_and(|wishes| wishes.split(' ').any(|wish| wish == "6")),
+        block: None,
         parent: None,
     })
 }

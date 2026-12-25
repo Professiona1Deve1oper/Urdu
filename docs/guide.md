@@ -216,7 +216,25 @@ called market makers. They move their orders many times a second to avoid exactl
 **Read:** `offers` and `accepted` in `src/domain/book.rs`. They go through everyone who waits, best price
 first, and stop at the first price that is not good enough.
 
-### 13. Break it on purpose
+### 13. One order for several accounts
+
+Someone who invests for ten families does not place ten orders. The first family would get the best
+price, and the last one the worst. They place one *block* and share the result.
+
+1. Open a second account, and go back to your first one.
+2. On the order ticket, pick **NOVA**, type **Limit** and a price 1.00 above the market. Enter 900 for
+   yourself.
+3. Open **Share it with other accounts**, enter 2,100 for the second account, and buy.
+4. Look at the orders of both accounts while the block fills.
+
+**Look for:** at any moment, both have about the same share of what they asked for, and the same average
+price. Shares cannot be cut in pieces, so rounding leaves someone a share behind. Whoever is furthest
+behind gets the next one.
+
+**Read:** `split` in `src/domain/block.rs`. A test caught the first version of the block letting one of
+its accounts trade with another one's waiting order, which would be trading with itself.
+
+### 14. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.

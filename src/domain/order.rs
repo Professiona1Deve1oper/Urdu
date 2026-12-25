@@ -161,6 +161,9 @@ pub struct OrderRequest {
     /// Never trades with what is on offer, but waits until others come to it. That is free.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wait_only: bool,
+    /// For an order that shares its trades with others: the number of the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<OrderId>,
     /// For an exit that was placed automatically: the order it protects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<OrderId>,

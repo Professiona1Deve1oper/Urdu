@@ -75,6 +75,8 @@ pub struct Engine {
     open_by_account: HashMap<AccountId, BTreeSet<OrderId>>,
     open_by_symbol: HashMap<String, BTreeSet<OrderId>>,
     pub(super) books: Books,
+    /// The orders of each block, by the number of the first.
+    pub(super) blocks: HashMap<OrderId, Vec<OrderId>>,
     unsaved: Vec<Recorded>,
 }
 
@@ -179,7 +181,7 @@ impl Engine {
         }
     }
 
-    fn enforce_loss_limit(&mut self, id: AccountId) {
+    pub(super) fn enforce_loss_limit(&mut self, id: AccountId) {
         let Some(account) = self.accounts.get(&id).filter(|account| account.stopped.is_none())
         else {
             return;
@@ -288,6 +290,9 @@ impl Engine {
         if let Some(existing) = self.placed_before(&request)? {
             return Ok((existing, false));
         }
+        if request.block.is_some() {
+            return invalid("only the system links the orders of a block");
+        }
         self.validate(&request)?;
         // Prices have not moved since the last check, but fees and spreads cost money too.
         self.enforce_loss_limit(request.account);
@@ -319,7 +324,7 @@ impl Engine {
         }
     }
 
-    fn validate(&self, request: &OrderRequest) -> Result<(), Error> {
+    pub(super) fn validate(&self, request: &OrderRequest) -> Result<(), Error> {
         validate_client_id(&request.client_order_id)?;
         if request.qty == 0 {
             return invalid("the quantity must be at least 1");
@@ -402,6 +407,7 @@ impl Engine {
                 spread_seconds: None,
                 show_qty: None,
                 wait_only: false,
+                block: None,
                 parent: None,
             })
             .collect();
@@ -497,6 +503,9 @@ impl Engine {
     /// as it was.
     pub fn amend(&mut self, id: OrderId, change: Amendment) -> Result<(), Error> {
         let order = self.open_order(id)?;
+        if order.request.block.is_some() {
+            return conflict("an order in a block cannot be changed, only canceled");
+        }
         let qty = change.qty.unwrap_or(order.qty);
         let pricing = match order.pricing {
             Pricing::Stop { stop, limit } => {
@@ -539,7 +548,7 @@ impl Engine {
         Ok(())
     }
 
-    fn check(&self, order: &Order, qty: Qty, pricing: Pricing) -> Result<(), Rejection> {
+    pub(super) fn check(&self, order: &Order, qty: Qty, pricing: Pricing) -> Result<(), Rejection> {
         let standing = self.standing(order);
         let Standing { account, instrument, quote, .. } = standing;
         // The size limits come first, so that these amounts cannot overflow.
@@ -578,12 +587,12 @@ impl Engine {
             return self.trade_at_own_price(id);
         }
         let on_offer: Qty = self.accepted(order).map(|offer| offer.total).sum();
-        let too_few = time_in_force == TimeInForce::Fok && on_offer < order.remaining();
+        let too_few = time_in_force == TimeInForce::Fok && on_offer < self.left_of_block(order);
         if !too_few {
             self.take_offers(id);
         }
-        let order = &self.orders[&id];
-        if order.status.is_open() && !time_in_force.can_rest() {
+        if !time_in_force.can_rest() {
+            let order = &self.orders[&id];
             let market = self.quotes[&symbol].price_for(side);
             let reason = if on_offer == 0 && !order.is_marketable_at(market) {
                 "the market price is not within the limit"
@@ -592,11 +601,11 @@ impl Engine {
             } else {
                 "nothing more on offer at this price"
             };
-            self.record(Event::OrderCanceled {
-                order: id,
-                reason: reason.into(),
-                client_order_id: None,
-            });
+            // In a block, some can still be open when this one is done.
+            for order in self.partners(order) {
+                let reason = reason.into();
+                self.record(Event::OrderCanceled { order, reason, client_order_id: None });
+            }
         }
     }
 
@@ -604,8 +613,15 @@ impl Engine {
     fn take_offers(&mut self, id: OrderId) {
         // One offer at a time, because a new piece of a hidden order can come after each.
         loop {
+            // In a block, some are done a little earlier than others.
+            let Some(&id) = self.partners(&self.orders[&id]).first() else {
+                return;
+            };
             let order = &self.orders[&id];
-            let wanted = self.can_fill(order).min(order.ready(self.now));
+            let wanted = match order.request.block {
+                Some(_) => self.left_of_block(order),
+                None => self.can_fill(order).min(order.ready(self.now)),
+            };
             let Some(Offer { price, shown, with, .. }) = self.accepted(order).next() else {
                 return;
             };
@@ -650,8 +666,8 @@ impl Engine {
         }
     }
 
-    /// Records one side of a trade. `with` is the order on the other side, if there is one.
-    pub(super) fn fill(
+    /// Records what one order gets. `with` is the order on the other side, if there is one.
+    pub(super) fn fill_one(
         &mut self,
         id: OrderId,
         qty: Qty,
@@ -737,6 +753,7 @@ impl Engine {
             spread_seconds: None,
             show_qty: None,
             wait_only: false,
+            block: None,
             parent: Some(id),
         };
         // It needs no risk check, because it can only close what was just opened. It trades from
@@ -982,6 +999,9 @@ impl Engine {
                 let mut new = Order::new(*order, request.clone());
                 (new.placed_at, new.arrival) = (recorded.at, *price);
                 self.add_order(new, recorded.seq);
+                if let Some(block) = request.block {
+                    self.blocks.entry(block).or_default().push(*order);
+                }
                 let open = self.open_by_account.entry(request.account).or_default();
                 open.insert(*order);
                 let open = self.open_by_symbol.entry(request.symbol.clone()).or_default();

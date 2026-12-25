@@ -65,6 +65,7 @@ impl Market {
             spread_seconds: None,
             show_qty: None,
             wait_only: false,
+            block: None,
             parent: None,
         }
     }
@@ -77,6 +78,16 @@ impl Market {
     fn market(&mut self, account: AccountId, side: Side, qty: Qty) -> OrderId {
         let request = self.request(account, side, qty, Pricing::Market);
         self.engine.place(request).unwrap().0
+    }
+
+    fn block(
+        &mut self,
+        side: Side,
+        pricing: Pricing,
+        shares: &[(AccountId, Qty)],
+    ) -> Result<Vec<OrderId>, Error> {
+        let request = self.request(0, side, 0, pricing);
+        self.engine.place_block(&request, shares)
     }
 
     fn order(&self, id: OrderId) -> &Order {
@@ -331,6 +342,74 @@ fn an_order_that_only_waits_never_takes_and_never_pays() {
 }
 
 #[test]
+fn a_block_shares_every_trade_fairly() {
+    let mut market = market();
+    market.limit(3, Sell, 20, "100.00");
+    let limit = Pricing::Limit(price("101.00"));
+    let ids = market.block(Buy, limit, &[(1, 100), (2, 300)]).unwrap();
+    let filled = |market: &Market| [ids[0], ids[1]].map(|id| market.order(id).filled);
+    assert_eq!(filled(&market), [30, 90]);
+    let fills = |id| market.fills(id).into_iter().map(|(qty, price, _)| (qty, price));
+    let prices = ["100.00", "101.00"].map(String::from);
+    assert!(fills(ids[0]).eq([5, 25].into_iter().zip(prices.clone())));
+    assert!(fills(ids[1]).eq([15, 75].into_iter().zip(prices)));
+
+    // It waits as one offer, so whoever comes trades with both.
+    market.market(3, Sell, 40);
+    assert_eq!(filled(&market), [40, 120]);
+    // Nobody in the block can trade with it, not even with the part of someone else.
+    let own = market.market(1, Sell, 10);
+    assert_eq!(market.fills(own), [(10, "99.00".into(), None)]);
+    // The other way round is the same: a block passes over what its own accounts offer.
+    let own = market.limit(2, Sell, 10, "101.50");
+    let taker = market.block(Buy, Pricing::Limit(price("101.50")), &[(1, 5), (2, 5)]).unwrap();
+    assert_eq!((market.order(own).filled, market.order(taker[0]).filled), (0, 0));
+    market.engine.cancel(own).unwrap();
+    for id in taker {
+        market.engine.cancel(id).unwrap();
+    }
+    // If one drops out, the other goes on alone.
+    market.engine.cancel(ids[0]).unwrap();
+    market.quote("100.00", "101.00", 1_000);
+    assert_eq!(filled(&market), [40, 300]);
+}
+
+#[test]
+fn a_block_gets_in_completely_or_not_at_all() {
+    let mut market = market();
+    let count = |market: &Market| (1..=3).map(|id| market.engine.orders(id).len()).sum::<usize>();
+    // The second account cannot pay for this.
+    let result = market.block(Buy, Pricing::Market, &[(1, 10), (2, 5_000)]);
+    assert!(matches!(result, Err(Error::Conflict(reason)) if reason.contains("Ben")));
+    let result = market.block(Buy, Pricing::Market, &[(1, 10), (1, 5)]);
+    assert!(matches!(result, Err(Error::Invalid(_))));
+    let result = market.block(Buy, Pricing::Market, &[(1, 10)]);
+    assert!(matches!(result, Err(Error::Invalid(_))));
+    assert_eq!(count(&market), 0);
+
+    let mut request = market.request(0, Buy, 0, Pricing::Limit(price("101.00")));
+    let shares = [(1, 60), (2, 50)];
+    request.time_in_force = Fok;
+    let ids = market.engine.place_block(&request, &shares).unwrap();
+    assert!(ids.iter().all(|id| market.order(*id).status == Status::Canceled));
+    // The same request again finds the same orders, and a different one is refused.
+    assert_eq!(market.engine.place_block(&request, &shares), Ok(ids));
+    let result = market.engine.place_block(&request, &[(1, 60), (2, 51)]);
+    assert!(matches!(result, Err(Error::Conflict(_))));
+    assert_eq!(count(&market), 2);
+
+    let ids = market.block(Buy, Pricing::Market, &[(1, 90), (2, 60)]).unwrap();
+    let filled: Vec<Qty> = ids.iter().map(|id| market.order(*id).filled).collect();
+    assert_eq!(filled, [60, 40]);
+    // The first one is done while the second still lacks one, which has to be canceled.
+    market.quote("99.00", "101.00", 10);
+    let ids = market.block(Buy, Pricing::Market, &[(1, 1), (2, 10)]).unwrap();
+    let status: Vec<Status> = ids.iter().map(|id| market.order(*id).status).collect();
+    assert_eq!(status, [Status::Filled, Status::Canceled]);
+    assert!(matches!(market.engine.amend(3, Amendment::default()), Err(Error::Conflict(_))));
+}
+
+#[test]
 fn hiding_and_waiting_need_an_order_that_can_wait() {
     let mut market = market();
     let good = market.request(1, Buy, 10, Pricing::Limit(price("95.00")));
@@ -359,12 +438,18 @@ fn a_busy_book_stays_fair() {
         let mut market = market();
         let mut journal = market.engine.take_unsaved();
         let mut mid = 100_00;
+        let mut blocks: Vec<Vec<OrderId>> = Vec::new();
         for step in 0..1_000 {
             market.engine.set_time(step * 1_000);
             let account = fastrand::u64(1..=3);
             let side = if fastrand::bool() { Buy } else { Sell };
             let at = Pricing::Limit(Price::from_cents(mid + fastrand::i64(-60..=60)));
-            match fastrand::u32(0..10) {
+            match fastrand::u32(0..11) {
+                10 => {
+                    let shares = [account, account % 3 + 1];
+                    let shares = shares.map(|account| (account, fastrand::u64(1..=60)));
+                    blocks.extend(market.block(side, at, &shares));
+                }
                 0..=5 => {
                     let pricing = if fastrand::u32(0..5) == 0 { Pricing::Market } else { at };
                     let mut request = market.request(account, side, fastrand::u64(1..=40), pricing);
@@ -403,17 +488,29 @@ fn a_busy_book_stays_fair() {
             }
 
             let events = market.engine.take_unsaved();
-            let mut sides = events.iter().filter_map(|recorded| match recorded.event {
-                Event::OrderFilled { order, qty, price, with: Some(with), .. } => {
-                    Some((order, with, qty, price))
-                }
-                _ => None,
-            });
-            while let Some((order, with, qty, price)) = sides.next() {
+            // Between accounts, exactly what one side sells the other side buys.
+            let (mut units, mut value) = (0, 0);
+            for recorded in &events {
+                let Event::OrderFilled { order, qty, price, with: Some(with), .. } = recorded.event
+                else {
+                    continue;
+                };
                 matched += 1;
-                assert_eq!(sides.next(), Some((with, order, qty, price)), "both sides, always");
                 let (one, two) = (&market.order(order).request, &market.order(with).request);
                 assert!(one.account != two.account && one.side == two.side.opposite());
+                units += qty as i64 * one.side.sign();
+                value += qty as i64 * one.side.sign() * price.micros();
+            }
+            assert_eq!((units, value), (0, 0));
+            for ids in &blocks {
+                let orders = ids.iter().map(|id| market.order(*id));
+                if orders.clone().all(|order| order.status.is_open()) {
+                    let sum = |of: fn(&Order) -> Qty| orders.clone().map(of).sum::<Qty>() as f64;
+                    let share = sum(|order| order.filled) / sum(|order| order.qty);
+                    for order in orders {
+                        assert!((order.filled as f64 - order.qty as f64 * share).abs() < 2.0);
+                    }
+                }
             }
             let text = serde_json::to_string(&events).unwrap();
             journal.extend(serde_json::from_str::<Vec<Recorded>>(&text).unwrap());
@@ -431,6 +528,7 @@ fn a_busy_book_stays_fair() {
                         && order.request.side == side
                         && matches!(order.pricing, Pricing::Limit(_))
                         && order.request.spread_seconds.is_none()
+                        && order.request.block.is_none()
                 });
                 waits.collect::<Vec<_>>()
             };

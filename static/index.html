@@ -57,6 +57,7 @@
   label { display: grid; gap: 3px; color: var(--quiet); font-size: 13px; }
   label input, label select { color: var(--text); font-size: 14px; }
   .exits { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-top: 6px; }
+  #others p { margin: 4px 0 0; font-size: 13px; }
   .wide { grid-column: 1 / -1; }
   .sides { display: flex; gap: 8px; }
   .sides label { flex: 1; position: relative; }
@@ -176,6 +177,10 @@
           <label>Stop loss at<input name="exit_stop" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50"></label>
           <label>Trail by<input name="exit_trail" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50"></label>
         </div></details>
+        <details class="wide" id="others"><summary>Share it with other accounts</summary>
+          <p class="quiet">Everyone gets a fair part of every trade, at the same price.</p>
+          <div class="exits" id="shares"></div>
+        </details>
         <p id="hint" class="wide quiet"></p>
         <button class="submit wide">Buy</button>
         <p id="message" class="wide" role="status"></p>

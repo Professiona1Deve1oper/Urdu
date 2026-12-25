@@ -128,6 +128,11 @@ that waits at a better price than the market. When others come to an order that 
 An order can hide its size and show only a small piece at a time (`show_qty`). Each new piece goes to
 the back of the line. It can also refuse to take what is on offer (`wait_only`), so it never pays a fee. Stop orders and exits stay out of the book until they trigger.
 
+**Blocks.** One order can be shared by up to 20 accounts, each with its own quantity. The block trades
+as one, and every trade is split in proportion to what each account asked for, at the same price.
+Nobody gets the cheap part while someone else pays more. If one account fails its checks, nothing is
+placed.
+
 **Risk checks.** Before an order or an amendment is accepted, it is checked against the account's
 trading halt, order size and value limits, position limit, free money, and a price band that catches
 typing mistakes. The check assumes the worst: whichever open orders fill, at their worst prices, the
@@ -188,6 +193,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/trades.csv`, `.../days.csv` | All trades or days as a file for a spreadsheet |
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
+| `POST /api/blocks` | One order for several accounts: like an order, but with `"shares": [{"account": 1, "qty": 100}, ...]` |
 | `POST /api/strategies` | Trade several parts together: `{"account": 1, "client_order_id": "s1", "legs": [{"symbol": "NOVA", "qty": 100}, ...]}`, with negative quantities to sell |
 | `POST /api/strategies/preview` | Profit at every price for a list of `legs` |
 | `GET /api/accounts/{id}/payoff?underlying=NOVA` | The same for what the account holds |
@@ -265,6 +271,7 @@ the settings to connect with:
   replaying the events at startup rebuilds everything.
 - `src/fix.rs` and `src/fix` let other programs trade with FIX. Reports are made from the saved events,
   so none can get lost.
+- `src/domain/book.rs` finds whom an order trades with, and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
   options earn, `src/performance.rs` looks back at each day, and `src/export.rs` writes the files for

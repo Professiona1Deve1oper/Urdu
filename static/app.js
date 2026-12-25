@@ -450,7 +450,7 @@ function describe({ event: e }) {
     return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
   };
   switch (e.type) {
-    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}${e.request.show_qty ? `, showing ${shares(e.request.show_qty)} at a time` : ''}${e.request.wait_only ? ', only waiting' : ''}`;
+    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}${e.request.show_qty ? `, showing ${shares(e.request.show_qty)} at a time` : ''}${e.request.wait_only ? ', only waiting' : ''}${e.request.block ? `, shared with other accounts as block #${e.request.block}` : ''}`;
     case 'order_rejected': return `Rejected: ${e.reason}`;
     case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
     case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
@@ -561,6 +561,7 @@ function updateTicket() {
     field.placeholder = exits ? 'Optional' : '';
   }
   $('protect').hidden = exits;
+  $('others').hidden = !['market', 'limit'].includes(type) || !$('shares').childElementCount;
   for (const option of ticket.time_in_force.options) {
     const waits = ['day', 'gtc'].includes(option.value);
     option.disabled = type === 'market' ? waits : stops && !waits;
@@ -609,22 +610,56 @@ ticket.oninput = (event) => {
   }
   updateTicket();
 };
+async function placeOrder(order) {
+  const placed = await api('POST', '/orders', {
+    ...order, account, qty: Number(ticket.qty.value), ...exitOf(ticket),
+    ...(!ticket.manner.disabled && mannerOf(ticket.manner.value, Number(ticket.qty.value))),
+  });
+  const failed = placed.status === 'rejected';
+  const status = isWaiting(placed) ? `waiting for ${placed.stop_price}`
+    : placed.filled && placed.filled < placed.qty ? `filled ${shares(placed.filled)} of ${shares(placed.qty)}`
+    : STATUS[placed.status].toLowerCase();
+  say(`Order #${placed.id}: ${status}${placed.reason ? ', ' + placed.reason : ''}`, failed ? 'down' : '');
+  return failed;
+}
+
+let shareAccounts = [];
+function showShares() {
+  $('shares').replaceChildren(...shareAccounts.filter((a) => a.id !== account).map((a) => {
+    const input = el('input');
+    Object.assign(input, { type: 'number', min: 0, step: 1, placeholder: '0' });
+    input.dataset.account = a.id;
+    return el('label', '', a.name, input);
+  }));
+  updateTicket();
+}
+
+// The quantities that other accounts get, next to the one on the ticket.
+const sharesOf = () => $('others').hidden ? [] : [...$('shares').querySelectorAll('input')]
+  .filter((input) => Number(input.value) > 0)
+  .map((input) => ({ account: Number(input.dataset.account), qty: Number(input.value) }));
+
+async function placeBlock(order) {
+  const { exit, spread_seconds, show_qty, wait_only } = { ...exitOf(ticket), ...mannerOf(ticket.manner.disabled ? '' : ticket.manner.value, 1) };
+  if (exit || spread_seconds || show_qty || wait_only) throw new Error('A shared order has to trade as fast as possible, without protection.');
+  const list = [{ account, qty: Number(ticket.qty.value) }, ...sharesOf()];
+  const placed = await api('POST', '/blocks', { ...order, shares: list });
+  const sum = (of) => shares(placed.reduce((total, o) => total + of(o), 0));
+  say(`Orders #${placed[0].id} to #${placed.at(-1).id}: filled ${sum((o) => o.filled)} of ${sum((o) => o.qty)}, shared by ${placed.length} accounts`);
+  for (const input of $('shares').querySelectorAll('input')) input.value = '';
+  return false;
+}
+
 ticket.onsubmit = async (event) => {
   event.preventDefault();
   const submit = ticket.querySelector('.submit');
   submit.disabled = true;
   try {
-    const order = await api('POST', '/orders', {
-      account, client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
-      type: ticket.type.value, qty: Number(ticket.qty.value), time_in_force: ticket.time_in_force.value,
-      ...prices(ticket), ...exitOf(ticket),
-      ...(!ticket.manner.disabled && mannerOf(ticket.manner.value, Number(ticket.qty.value))),
-    });
-    const failed = order.status === 'rejected';
-    const status = isWaiting(order) ? `waiting for ${order.stop_price}`
-      : order.filled && order.filled < order.qty ? `filled ${shares(order.filled)} of ${shares(order.qty)}`
-      : STATUS[order.status].toLowerCase();
-    say(`Order #${order.id}: ${status}${order.reason ? ', ' + order.reason : ''}`, failed ? 'down' : '');
+    const order = {
+      client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
+      type: ticket.type.value, time_in_force: ticket.time_in_force.value, ...prices(ticket),
+    };
+    const failed = await (sharesOf().length ? placeBlock(order) : placeOrder(order));
     clientOrderId = crypto.randomUUID();
     for (const name of ['target', 'stop', 'trail']) if (!failed) ticket['exit_' + name].value = '';
   } catch (error) {
@@ -642,6 +677,7 @@ $('accounts').onchange = (event) => {
     return $('new-account').showModal();
   }
   account = Number(event.target.value);
+  showShares();
   refresh();
 };
 $('cancel-account').onclick = () => $('new-account').close();
@@ -696,7 +732,7 @@ function showBot(bot) {
   $('bot').dataset.running = bot.running ? 'yes' : '';
   $('bot-status').textContent = status;
   $('bot-account').hidden = !bot.running || bot.account === account;
-  $('bot-account').onclick = () => { account = bot.account; $('accounts').value = account; refresh(); };
+  $('bot-account').onclick = () => { account = bot.account; $('accounts').value = account; showShares(); refresh(); };
 }
 $('bot').onclick = () => act(async () => {
   await api('POST', $('bot').dataset.running ? '/bot/stop' : '/bot/start');
@@ -706,6 +742,8 @@ $('bot').onclick = () => act(async () => {
 async function loadAccounts() {
   const accounts = await api('GET', '/accounts');
   account ??= accounts[0].id;
+  shareAccounts = accounts;
+  showShares();
   $('accounts').replaceChildren(...accounts.map((a) => new Option(a.name, a.id, false, a.id === account)), new Option('New account…', 'new'));
 }
 

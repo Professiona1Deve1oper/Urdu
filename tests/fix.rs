@@ -311,6 +311,7 @@ async fn orders_from_elsewhere_are_reported_too() {
         spread_seconds: None,
         show_qty: None,
         wait_only: false,
+        block: None,
         parent: None,
     };
     server.desk.call(move |engine| engine.place(request)).await.unwrap().unwrap();

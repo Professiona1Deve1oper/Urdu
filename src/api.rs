@@ -71,6 +71,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/scenario", post(run_scenario))
         .route("/api/accounts/{id}/payoff", get(held_payoff))
         .route("/api/strategies", post(place_strategy))
+        .route("/api/blocks", post(place_block))
         .route("/api/strategies/preview", post(preview_strategy))
         .route("/api/repos", get(repos).post(open_repo))
         .route("/api/orders", get(orders).post(place))
@@ -429,6 +430,7 @@ impl TryFrom<PlaceOrder> for OrderRequest {
             spread_seconds: body.spread_seconds,
             show_qty: body.show_qty,
             wait_only: body.wait_only,
+            block: None,
             parent: None,
         })
     }
@@ -469,6 +471,8 @@ struct OrderView {
     spread_seconds: Option<u32>,
     show_qty: Option<Qty>,
     wait_only: bool,
+    /// The first order of the block that it is a part of.
+    block: Option<OrderId>,
     /// For stop orders: whether the stop price has been reached.
     triggered: bool,
     status: Status,
@@ -509,6 +513,7 @@ impl OrderView {
             spread_seconds: request.spread_seconds,
             show_qty: request.show_qty,
             wait_only: request.wait_only,
+            block: request.block,
             triggered: order.is_triggered(),
             status: order.status,
             filled: order.filled,
@@ -725,6 +730,57 @@ async fn stop_bot(State(app): State<App>) -> ApiResult<Json<BotView>> {
         Ok(())
     })
     .await
+}
+
+// ---- Blocks ----
+
+/// One order for several accounts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceBlock {
+    client_order_id: String,
+    symbol: String,
+    side: Side,
+    r#type: OrderType,
+    limit_price: Option<Price>,
+    time_in_force: Option<TimeInForce>,
+    shares: Vec<Share>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Share {
+    account: AccountId,
+    qty: Qty,
+}
+
+async fn place_block(State(desk): State<Desk>, body: Body<PlaceBlock>) -> ApiResult<Response> {
+    let body = body?.0;
+    let shares: Vec<_> = body.shares.iter().map(|share| (share.account, share.qty)).collect();
+    // The account and quantity of the order itself are replaced by those of each share.
+    let request = OrderRequest::try_from(PlaceOrder {
+        account: 0,
+        client_order_id: body.client_order_id,
+        symbol: body.symbol,
+        side: body.side,
+        r#type: body.r#type,
+        qty: 0,
+        limit_price: body.limit_price,
+        stop_price: None,
+        trail: None,
+        time_in_force: body.time_in_force,
+        exit: None,
+        spread_seconds: None,
+        show_qty: None,
+        wait_only: false,
+    })?;
+    let orders = desk
+        .call(move |engine| {
+            let ids = engine.place_block(&request, &shares)?;
+            ids.into_iter().map(|id| OrderView::find(engine, id)).collect::<Result<Vec<_>, _>>()
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(orders)).into_response())
 }
 
 // ---- Strategies ----
