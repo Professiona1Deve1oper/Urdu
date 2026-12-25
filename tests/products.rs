@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use urdu::{
     domain::*,
     market::{self, View},
-    scenario, strategy,
+    scenario::Portfolio,
+    strategy,
 };
 
 use OptionKind::{Call, Put};
@@ -523,11 +524,10 @@ fn prices_follow_from_each_other() {
 #[test]
 fn scenarios_hurt_the_right_positions() {
     let mut desk = full_market("1000000");
-    let view = View::of(&desk.engine);
     let crash = market::Shock { stocks: -20.0, ..market::Shock::default() };
     let rates = market::Shock { rates: 1.0, ..market::Shock::default() };
     desk.trade("NOVA", Buy, 100);
-    let profit = |desk: &Desk, shock| scenario::profit(&desk.engine, desk.account, &view, shock);
+    let profit = |desk: &Desk, shock| portfolio(desk).profit(shock);
     let value = view_price(&desk, "NOVA") * 100.0;
     assert!((profit(&desk, &crash) + value * 0.2).abs() < 0.02);
     assert_eq!(profit(&desk, &rates), 0.0);
@@ -544,8 +544,7 @@ fn a_coupon_is_not_a_loss() {
     // This bond pays 21.25 tomorrow.
     desk.trade("GOV-JAN37", Buy, 100);
     let tomorrow = market::Shock { days: 1, ..market::Shock::default() };
-    let view = View::of(&desk.engine);
-    let profit = scenario::profit(&desk.engine, desk.account, &view, &tomorrow);
+    let profit = portfolio(&desk).profit(&tomorrow);
     assert!((0.0..30.0).contains(&profit), "one day of interest is about 12.00: {profit}");
 }
 
@@ -554,8 +553,30 @@ fn a_dividend_is_not_a_loss_either() {
     let mut desk = full_market("1000000");
     desk.trade("NOVA", Buy, 100);
     let later = market::Shock { days: 60, ..market::Shock::default() };
-    let profit = scenario::profit(&desk.engine, desk.account, &View::of(&desk.engine), &later);
+    let profit = portfolio(&desk).profit(&later);
     assert!(profit.abs() < 0.02, "{profit}");
+}
+
+fn portfolio(desk: &Desk) -> Portfolio {
+    Portfolio::of(&desk.engine, desk.account).unwrap()
+}
+
+#[test]
+fn a_bad_day_is_about_as_bad_as_theory_says() {
+    let mut desk = full_market("1000000");
+    assert_eq!(portfolio(&desk).report().tomorrow.one_in_100, 0.0);
+    desk.trade("NOVA", Buy, 100);
+    let one = portfolio(&desk).report().tomorrow;
+    // 18,740 of shares that move 32% a year, and 1.645 times that is a one in 20 day.
+    let expected = 18_740.0 * 0.32 / 252.0_f64.sqrt() * 1.645;
+    assert!((one.one_in_20 / expected - 1.0).abs() < 0.1, "{one:?}, not {expected}");
+    assert!(one.one_in_20 < one.one_in_100 && one.one_in_20 < one.bad_day_average);
+    assert_eq!(portfolio(&desk).report().tomorrow, one, "asking twice gives the same answer");
+
+    // A put works like insurance, so the bad days get better.
+    let put = "NOVA-15JAN27-185P";
+    desk.trade(put, Buy, 1);
+    assert!(portfolio(&desk).report().tomorrow.one_in_100 < one.one_in_100 * 0.75);
 }
 
 fn view_price(desk: &Desk, symbol: &str) -> f64 {

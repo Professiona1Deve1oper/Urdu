@@ -170,6 +170,28 @@ impl View {
         view
     }
 
+    /// One way the market could look tomorrow. Everything moves by about as much as real markets
+    /// do in a day.
+    pub fn after_a_night(&self, random: &mut fastrand::Rng) -> View {
+        let mut view = self.clone();
+        let day = 252.0_f64.sqrt();
+        let mood = normal_draw(random);
+        for (symbol, spot) in &mut view.spots {
+            let own = normal_draw(random);
+            let step = match STOCKS.iter().find(|stock| stock.0 == symbol) {
+                // Half of a stock's risk is shared with all others.
+                Some(stock) => stock.3 / day * (own + mood) * std::f64::consts::FRAC_1_SQRT_2,
+                None if symbol == OIL => 0.35 / day * own,
+                None => 0.08 / day * own,
+            };
+            let (low, high) = limits(symbol);
+            *spot = (*spot * step.exp()).clamp(low, high);
+        }
+        let (shift, tilt) = (normal_draw(random) * 0.05, normal_draw(random) * 0.02);
+        move_curve(&mut view.curve, shift, tilt, 0.01);
+        view
+    }
+
     /// The same market with one price and the date changed.
     pub fn at(&self, symbol: &str, spot: f64, date: Date) -> View {
         let mut view = self.clone();
@@ -578,26 +600,8 @@ pub fn next_day(engine: &mut Engine) -> Result<Date, Error> {
     Ok(date)
 }
 
-/// Moves everything by about as much as real markets do in a day.
 fn overnight(engine: &mut Engine) {
-    let mut view = View::of(engine);
-    let daily = |yearly: f64| yearly / 252.0_f64.sqrt() * normal_draw();
-    let mood = normal_draw();
-    for (symbol, spot) in &mut view.spots {
-        let step = match STOCKS.iter().find(|stock| stock.0 == symbol) {
-            // Half of a stock's risk is shared with all others.
-            Some(stock) => {
-                (daily(stock.3) + stock.3 / 252.0_f64.sqrt() * mood)
-                    * std::f64::consts::FRAC_1_SQRT_2
-            }
-            None if symbol == OIL => daily(0.35),
-            None => daily(0.08),
-        };
-        let (low, high) = limits(symbol);
-        *spot = (*spot * step.exp()).clamp(low, high);
-    }
-    let (shift, tilt) = (normal_draw() * 0.05, normal_draw() * 0.02);
-    move_curve(&mut view.curve, shift, tilt, 0.01);
+    let view = View::of(engine).after_a_night(&mut fastrand::Rng::new());
     publish(engine, &view);
 }
 
@@ -610,9 +614,9 @@ fn move_curve(curve: &mut [CurvePoint], shift: f64, tilt: f64, pull: f64) {
 }
 
 /// A random number from the standard normal distribution (the Box-Muller method).
-fn normal_draw() -> f64 {
-    let radius = (-2.0 * (1.0 - fastrand::f64()).ln()).sqrt();
-    radius * (std::f64::consts::TAU * fastrand::f64()).cos()
+fn normal_draw(random: &mut fastrand::Rng) -> f64 {
+    let radius = (-2.0 * (1.0 - random.f64()).ln()).sqrt();
+    radius * (std::f64::consts::TAU * random.f64()).cos()
 }
 
 pub async fn run(desk: Desk, bot: SharedBot, history: SharedHistory, every: Duration) {

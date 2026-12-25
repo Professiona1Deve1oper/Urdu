@@ -637,6 +637,11 @@ function showRepos(repos) {
 const profitText = (number) => (number > 0 ? '+' : '') + estimate(number);
 const profitClass = (number) => (number > 0 ? 'up' : number < 0 ? 'down' : '');
 function showRisk(risk) {
+  const loss = (number) => (number > 0 ? [estimate(number), 'down'] : ['No loss']);
+  show('tomorrow', el('dl', 'totals-row',
+    total('19 of 20 days lose less than', ...loss(risk.tomorrow.one_in_20)),
+    total('99 of 100 days lose less than', ...loss(risk.tomorrow.one_in_100)),
+    total('Average of the worst 5 in 100 days', ...loss(risk.tomorrow.bad_day_average))));
   for (const list of ['sensitivities', 'stresses']) {
     table(list, ['What happens', '#Your profit or loss'], risk[list].map(({ name, profit }) =>
       el('tr', '', cell(name, 'name'), cell(profitText(profit), 'n ' + profitClass(profit)))), '');

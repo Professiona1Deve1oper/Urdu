@@ -3,9 +3,12 @@
 use serde::Serialize;
 
 use crate::{
-    domain::{AccountId, Engine, Error, Product},
+    domain::{AccountId, Engine, Error, Instrument, Money, Product},
     market::{Shock, View, dividends_between},
 };
+
+/// How many possible nights to look at.
+const NIGHTS: usize = 1_000;
 
 const CALM: Shock =
     Shock { stocks: 0.0, currencies: 0.0, oil: 0.0, rates: 0.0, volatility: 0.0, days: 0 };
@@ -51,53 +54,107 @@ pub struct Outcome {
     pub profit: f64,
 }
 
+/// How bad tomorrow could be, in dollars. Losses are above zero.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tomorrow {
+    /// 19 of 20 days should be better than this.
+    pub one_in_20: f64,
+    /// 99 of 100 days should be better than this.
+    pub one_in_100: f64,
+    /// The average loss on the worst 5 of 100 days.
+    pub bad_day_average: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RiskReport {
+    pub tomorrow: Tomorrow,
     pub sensitivities: Vec<Outcome>,
     pub stresses: Vec<Outcome>,
 }
 
-pub fn report(engine: &Engine, account: AccountId) -> Result<RiskReport, Error> {
-    engine.account(account)?;
-    let view = View::of(engine);
-    let run = |list: &[(&str, Shock)]| {
-        list.iter()
-            .map(|(name, shock)| Outcome {
-                name: (*name).to_owned(),
-                profit: profit(engine, account, &view, shock),
-            })
-            .collect()
-    };
-    Ok(RiskReport { sensitivities: run(&SENSITIVITIES), stresses: run(&STRESSES) })
+/// What an account holds, and the market it is in. It is a copy, so that the calculations do not
+/// hold up the engine.
+#[derive(Clone, Debug)]
+pub struct Portfolio {
+    view: View,
+    positions: Vec<(Instrument, i64)>,
 }
 
-/// Prices every position before and after the move.
-pub fn profit(engine: &Engine, account: AccountId, view: &View, shock: &Shock) -> f64 {
-    let after = view.shocked(shock);
-    let Ok(account) = engine.account(account) else {
-        return 0.0;
-    };
-    let total: f64 = account
-        .positions
-        .iter()
-        .filter(|(symbol, position)| position.qty != 0 && engine.is_listed(symbol))
-        .filter_map(|(symbol, position)| Some((engine.instrument(symbol)?, position.qty)))
-        .map(|(instrument, qty)| {
-            // Built-up bond interest counts too, or a passing day would look like a loss.
-            let value = |view: &View| {
-                view.theory(instrument).price * instrument.multiplier as f64
-                    + instrument.accrued(view.date).cents() as f64 / 100.0
-            };
-            // Coupons and dividends leave the value, but the account receives them.
-            let paid = instrument.coupon_dates(view.date, after.date).len() as f64
-                * instrument.coupon().cents() as f64
-                / 100.0
-                + match instrument.product {
-                    Product::Stock => dividends_between(&instrument.symbol, view.date, after.date),
-                    _ => 0.0,
-                };
-            qty as f64 * (value(&after) + paid - value(view))
+impl Portfolio {
+    pub fn of(engine: &Engine, account: AccountId) -> Result<Self, Error> {
+        let positions = engine.account(account)?.positions.iter();
+        Ok(Portfolio {
+            view: View::of(engine),
+            positions: positions
+                .filter(|(symbol, position)| position.qty != 0 && engine.is_listed(symbol))
+                .filter_map(|(symbol, position)| {
+                    Some((engine.instrument(symbol)?.clone(), position.qty))
+                })
+                .collect(),
         })
-        .sum();
-    (total * 100.0).round() / 100.0
+    }
+
+    pub fn report(&self) -> RiskReport {
+        let run = |list: &[(&str, Shock)]| {
+            list.iter()
+                .map(|(name, shock)| Outcome {
+                    name: (*name).to_owned(),
+                    profit: self.profit(shock),
+                })
+                .collect()
+        };
+        RiskReport {
+            tomorrow: self.tomorrow(),
+            sensitivities: run(&SENSITIVITIES),
+            stresses: run(&STRESSES),
+        }
+    }
+
+    pub fn profit(&self, shock: &Shock) -> f64 {
+        cents(self.value(&self.view.shocked(shock)) - self.value(&self.view))
+    }
+
+    /// Plays through many possible nights and looks at the bad ones (value at risk).
+    fn tomorrow(&self) -> Tomorrow {
+        let days = self.view.date.days_until(self.view.date.next_business_day());
+        let morning = self.view.shocked(&Shock { days, ..CALM });
+        let now = self.value(&self.view);
+        // Always the same nights, so the figures change only if the positions or prices do.
+        let mut random = fastrand::Rng::with_seed(1);
+        let mut losses: Vec<f64> =
+            (0..NIGHTS).map(|_| now - self.value(&morning.after_a_night(&mut random))).collect();
+        losses.sort_by(|a, b| b.total_cmp(a));
+        let bad = &losses[..NIGHTS / 20];
+        Tomorrow {
+            one_in_20: cents(losses[NIGHTS / 20]),
+            one_in_100: cents(losses[NIGHTS / 100]),
+            bad_day_average: cents(bad.iter().sum::<f64>() / bad.len() as f64),
+        }
+    }
+
+    /// What everything is worth in a market, with what was paid out on the way there.
+    fn value(&self, market: &View) -> f64 {
+        let value = |(instrument, qty): &(Instrument, i64)| {
+            // Coupons and dividends leave the value, but the account receives them. Built-up bond
+            // interest counts too, or a passing day would look like a loss.
+            let coupons = instrument.coupon_dates(self.view.date, market.date).len() as f64;
+            let dividends = match instrument.product {
+                Product::Stock => {
+                    dividends_between(&instrument.symbol, self.view.date, market.date)
+                }
+                _ => 0.0,
+            };
+            let dollars = |money: Money| money.cents() as f64 / 100.0;
+            *qty as f64
+                * (market.theory(instrument).price * instrument.multiplier as f64
+                    + dollars(instrument.accrued(market.date))
+                    + coupons * dollars(instrument.coupon())
+                    + dividends)
+        };
+        self.positions.iter().map(value).sum()
+    }
+}
+
+fn cents(amount: f64) -> f64 {
+    (amount * 100.0).round() / 100.0
 }

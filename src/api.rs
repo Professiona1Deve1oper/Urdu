@@ -28,7 +28,7 @@ use crate::{
     market::{self, BondFigures, Dividend, Point, SharedHistory, Shock, Theory, View},
     performance::{self, Performance},
     pricing::Greeks,
-    scenario::{self, RiskReport},
+    scenario::{Portfolio, RiskReport},
     strategy::{self, Payoff},
 };
 
@@ -825,7 +825,9 @@ fn file(name: &str, text: String) -> Response {
 
 async fn risk(State(desk): State<Desk>, id: Id) -> ApiResult<Json<RiskReport>> {
     let Path(id) = id?;
-    Ok(Json(desk.call(move |engine| scenario::report(engine, id)).await??))
+    let portfolio = desk.call(move |engine| Portfolio::of(engine, id)).await??;
+    let report = tokio::task::spawn_blocking(move || portfolio.report()).await;
+    Ok(Json(report.expect("the calculations never panic")))
 }
 
 async fn run_scenario(
@@ -835,13 +837,8 @@ async fn run_scenario(
 ) -> ApiResult<Json<serde_json::Value>> {
     let (Path(id), Json(shock)) = (id?, body?);
     check_shock(&shock)?;
-    let profit = desk
-        .call(move |engine| {
-            engine.account(id)?;
-            Ok::<_, Error>(scenario::profit(engine, id, &View::of(engine), &shock))
-        })
-        .await??;
-    Ok(Json(json!({ "profit": profit })))
+    let portfolio = desk.call(move |engine| Portfolio::of(engine, id)).await??;
+    Ok(Json(json!({ "profit": portfolio.profit(&shock) })))
 }
 
 // ---- Market and server ----
