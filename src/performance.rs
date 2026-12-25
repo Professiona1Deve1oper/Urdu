@@ -86,6 +86,7 @@ mod tests {
                 realized: Money::ZERO,
                 unrealized: Money::ZERO,
                 interest: Money::ZERO,
+                dividends: Money::ZERO,
                 fees: Money::ZERO,
             })
             .collect();

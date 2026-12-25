@@ -162,6 +162,35 @@ fn one_order_can_turn_a_long_position_into_a_short_one() {
     assert_eq!(position.realized, money("90"));
 }
 
+#[test]
+fn dividends_go_to_holders_and_are_owed_by_short_sellers() {
+    for (side, change) in [(Buy, "140"), (Sell, "-140")] {
+        let mut desk = desk();
+        desk.stock();
+        desk.trade("NOVA", side, 100);
+        let before = desk.cash();
+        desk.engine.pay_dividend("NOVA", money("1.40")).unwrap();
+        assert_eq!(desk.cash(), before + money(change));
+        assert_eq!(desk.summary().account.dividends, money(change));
+    }
+}
+
+#[test]
+fn a_dividend_moves_value_from_the_share_to_cash() {
+    fastrand::seed(1);
+    let mut desk = full_market("1000000");
+    let due = market::next_dividend("NOVA", desk.engine.date()).unwrap();
+    assert_eq!((due.date, due.amount), (date("2027-02-10"), money("1.40")));
+    assert_eq!(market::next_dividend("HELX", desk.engine.date()), None);
+    desk.trade("NOVA", Buy, 100);
+    while desk.engine.date() < date("2027-02-10") {
+        assert_eq!(desk.summary().account.dividends, Money::ZERO);
+        market::next_day(&mut desk.engine).unwrap();
+    }
+    assert_eq!(desk.summary().account.dividends, money("140"));
+    assert_eq!(market::next_dividend("NOVA", desk.engine.date()).unwrap().date, date("2027-05-10"));
+}
+
 // ---- Futures and currencies ----
 
 #[test]
@@ -426,6 +455,15 @@ fn a_coupon_is_not_a_loss() {
     assert!((0.0..30.0).contains(&profit), "one day of interest is about 12.00: {profit}");
 }
 
+#[test]
+fn a_dividend_is_not_a_loss_either() {
+    let mut desk = full_market("1000000");
+    desk.trade("NOVA", Buy, 100);
+    let later = market::Shock { days: 60, ..market::Shock::default() };
+    let profit = scenario::profit(&desk.engine, desk.account, &View::of(&desk.engine), &later);
+    assert!(profit.abs() < 0.02, "{profit}");
+}
+
 fn view_price(desk: &Desk, symbol: &str) -> f64 {
     desk.engine.quote(symbol).unwrap().mid().as_f64()
 }
@@ -441,6 +479,7 @@ fn the_books_balance_across_all_products() {
     }
     for kind in [
         "coupon_paid",
+        "dividend_paid",
         "margin_called",
         "order_filled",
         "order_triggered",
@@ -515,7 +554,8 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
         let summary = desk.summary();
         assert_eq!(
             summary.equity - summary.account.deposited,
-            summary.realized + summary.unrealized + summary.interest - summary.account.fees,
+            summary.realized + summary.unrealized + summary.interest + summary.account.dividends
+                - summary.account.fees,
             "seed {seed}, step {step}"
         );
         for (symbol, position) in &summary.account.positions {

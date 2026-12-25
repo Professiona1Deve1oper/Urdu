@@ -641,6 +641,7 @@ impl Engine {
                         cash: *deposit,
                         fees: Money::ZERO,
                         interest: Money::ZERO,
+                        dividends: Money::ZERO,
                         limits: limits.clone(),
                         halted: None,
                         positions: BTreeMap::new(),
@@ -727,6 +728,11 @@ impl Engine {
                 let account = self.account_mut(*account);
                 account.cash += *amount;
                 account.interest += *amount;
+            }
+            Event::DividendPaid { account, amount, .. } => {
+                let account = self.account_mut(*account);
+                account.cash += *amount;
+                account.dividends += *amount;
             }
             Event::RepoOpened { repo } => {
                 self.repo_count += 1;

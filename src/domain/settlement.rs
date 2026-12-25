@@ -58,6 +58,7 @@ impl Engine {
                 realized: summary.realized,
                 unrealized: summary.unrealized,
                 interest: summary.interest,
+                dividends: summary.account.dividends,
                 fees: summary.account.fees,
             };
             self.record(Event::DayClosed { account, statement });
@@ -84,6 +85,21 @@ impl Engine {
             self.retire(&symbol, PAR);
         }
         next
+    }
+
+    /// Pays a dividend on every share held, and collects it from everyone who sold short.
+    pub fn pay_dividend(&mut self, symbol: &str, per_share: Money) -> Result<(), Error> {
+        if !self.is_listed(symbol) {
+            return Err(Error::NotFound("symbol"));
+        }
+        if self.instruments[symbol].product != Product::Stock || per_share <= Money::ZERO {
+            return invalid("only stocks pay dividends, and they are above zero");
+        }
+        for (account, symbol) in self.holdings(|instrument| instrument.symbol == symbol) {
+            let amount = per_share.times(self.accounts[&account].position_qty(&symbol));
+            self.record(Event::DividendPaid { account, symbol, amount });
+        }
+        Ok(())
     }
 
     fn account_ids(&self) -> Vec<AccountId> {

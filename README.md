@@ -34,6 +34,9 @@ There are no logins, so keep it on your own computer. Anyone who can reach the s
 **Yield curve.** It shows the interest rate for each length of loan, and it moves all the time. Bonds,
 futures and options are priced from it, so bonds fall when rates rise.
 
+**Stocks.** Four of the six pay a dividend every three months, to whoever held the share the day before.
+The share price drops by the same amount. If you sold the share short, you owe the dividend.
+
 **Options.** They can only be used at expiry, and pay the difference in cash. Prices come from the
 Black-Scholes model. The option chain shows how each price reacts: delta is the change when the stock
 gains 1.00, and "a day costs" is what one contract loses as a day passes.
@@ -131,7 +134,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts`, `POST /api/accounts` | List or open accounts |
 | `GET /api/accounts/{id}` | Cash, profit and positions |
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
-| `GET /api/accounts/{id}/activity` | Settlements, coupons, repos and margin calls, newest first |
+| `GET /api/accounts/{id}/activity` | Settlements, coupons, dividends, repos and margin calls, newest first |
 | `GET /api/accounts/{id}/performance` | The value at the end of each day, with the best and worst days |
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
@@ -195,7 +198,7 @@ the books must balance to the cent, and replaying the journal must give the same
 ## Not included
 
 - Logins and connections to real brokers.
-- Holidays, dividends, stock splits, companies that fail to pay, and exercising options early.
+- Holidays, stock splits, companies that fail to pay, and exercising options early.
 - Interest on cash that sits in the account, and fees for borrowing shares to sell short.
 - Lower margin for positions that offset each other.
 - Extra security if bonds in a repo lose value before it ends.

@@ -3,8 +3,8 @@
 use serde::Serialize;
 
 use crate::{
-    domain::{AccountId, Engine, Error},
-    market::{Shock, View},
+    domain::{AccountId, Engine, Error, Product},
+    market::{Shock, View, dividends_between},
 };
 
 const CALM: Shock =
@@ -88,10 +88,14 @@ pub fn profit(engine: &Engine, account: AccountId, view: &View, shock: &Shock) -
                 view.theory(instrument).price * instrument.multiplier as f64
                     + instrument.accrued(view.date).cents() as f64 / 100.0
             };
-            // Coupons leave the bond's value, but the account receives them.
+            // Coupons and dividends leave the value, but the account receives them.
             let paid = instrument.coupon_dates(view.date, after.date).len() as f64
                 * instrument.coupon().cents() as f64
-                / 100.0;
+                / 100.0
+                + match instrument.product {
+                    Product::Stock => dividends_between(&instrument.symbol, view.date, after.date),
+                    _ => 0.0,
+                };
             qty as f64 * (value(&after) + paid - value(view))
         })
         .sum();

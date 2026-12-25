@@ -10,5 +10,6 @@ pub struct Statement {
     pub realized: Money,
     pub unrealized: Money,
     pub interest: Money,
+    pub dividends: Money,
     pub fees: Money,
 }

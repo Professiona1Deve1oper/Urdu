@@ -79,6 +79,8 @@ pub struct Account {
     pub fees: Money,
     /// Interest received less interest paid, on bonds and repos.
     pub interest: Money,
+    /// Dividends received on shares, less those owed on shares sold short.
+    pub dividends: Money,
     pub limits: Limits,
     /// Set while trading is halted, with the reason.
     pub halted: Option<String>,

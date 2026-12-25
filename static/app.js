@@ -152,7 +152,8 @@ function showProducts() {
   const quotes = (i) => [cell(pick(i, 'sell'), 'n'), cell(pick(i, 'buy'), 'n')];
   const sizes = (i) => cell(`${shares(i.bid_size)} / ${shares(i.ask_size)}`, 'n quiet');
   const [headings, row] = {
-    stock: [['Symbol', 'Name', '#Bid', '#Ask', '#On offer'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i)]],
+    stock: [['Symbol', 'Name', '#Bid', '#Ask', '#On offer', '#Next dividend'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i),
+      cell(i.next_dividend ? `${i.next_dividend.amount} on ${day(i.next_dividend.date)}` : 'None', 'n quiet')]],
     future: [['Symbol', 'Contract', 'Expires', '#Bid', '#Ask', '#On offer', '#One contract', '#Margin'],
       (i) => [cell(i.name.split(',')[0], 'quiet name'), cell(day(i.product.expiry), 'quiet'), ...quotes(i), sizes(i),
         cell(estimate(i.ask * i.multiplier), 'n'), cell(estimate(marginOf(i)), 'n')]],
@@ -253,6 +254,7 @@ function showAccount(a) {
     total('Unrealized profit', signed(a.unrealized), trend(a.unrealized)),
     total('Realized profit', signed(a.realized), trend(a.realized)),
     total('Interest', signed(a.interest), trend(a.interest)),
+    total('Dividends', signed(a.dividends), trend(a.dividends)),
     total('Borrowed', amount(a.borrowed)),
     total('Fees paid', amount(a.fees)),
   ));
@@ -327,6 +329,7 @@ function describe({ event: e }) {
     case 'position_settled': return `${e.symbol} settled for the day at ${e.price}`;
     case 'position_expired': return `${e.symbol} ended and was paid out at ${e.price}`;
     case 'coupon_paid': return `${e.symbol} paid ${amount(e.amount)} interest`;
+    case 'dividend_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'dividend owed on your short position' : 'paid a dividend'}: ${signed(e.amount)}`;
     case 'repo_opened': return `Repo #${e.repo.id}: ${e.repo.direction === 'borrow' ? 'borrowed' : 'lent'} ${amount(e.repo.cash)} until ${day(e.repo.end)} against ${shares(e.repo.qty)} ${e.repo.symbol}`;
     case 'repo_closed': return `Repo #${e.repo} ended: ${signed(e.cash)}, including ${signed(e.interest)} interest`;
   }

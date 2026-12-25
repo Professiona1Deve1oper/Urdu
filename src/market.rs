@@ -33,6 +33,11 @@ const STOCKS: [(&str, &str, f64, f64); 6] = [
     ("QNTM", "Quantum Foundry", 128.55, 0.44),
     ("VRDE", "Verde Foods", 23.60, 0.24),
 ];
+/// What some of the stocks pay for each share, in cents, four times a year.
+const DIVIDENDS_PAID: [(&str, i64); 4] = [("ATLS", 42), ("NOVA", 1_40), ("ORBT", 62), ("VRDE", 15)];
+/// Dividends are paid to whoever held the share before the 10th of these months.
+const DIVIDEND_MONTHS: [u32; 4] = [2, 5, 8, 11];
+const DIVIDEND_DAY: u32 = 10;
 /// The stocks that have options, with the distance between strike prices.
 const OPTIONS: [(&str, i64); 2] = [("NOVA", 5), ("QNTM", 5)];
 const CURRENCIES: [(&str, &str, &str, f64); 3] = [
@@ -159,6 +164,9 @@ impl View {
         }
         view.extra_volatility += shock.volatility / 100.0;
         view.date = view.date.add_days(shock.days);
+        for (symbol, spot) in &mut view.spots {
+            *spot -= dividends_between(symbol, self.date, view.date);
+        }
         view
     }
 
@@ -185,7 +193,10 @@ impl View {
                 Theory { price, ..Theory::default() }
             }
             Product::Option { underlying, kind, strike, expiry } => {
-                let (spot, strike) = (self.spot(underlying), strike.as_f64());
+                // A share is worth less once its dividend is paid, and option holders do not get
+                // that money.
+                let paid = dividends_between(underlying, self.date, *expiry);
+                let (spot, strike) = (self.spot(underlying) - paid, strike.as_f64());
                 let years = self.date.years_until(*expiry).max(0.0);
                 let volatility =
                     (volatility(underlying, spot, strike) + self.extra_volatility).max(0.01);
@@ -242,6 +253,55 @@ fn credit_spread(symbol: &str) -> f64 {
 fn volatility(underlying: &str, spot: f64, strike: f64) -> f64 {
     let usual = STOCKS.iter().find(|stock| stock.0 == underlying).map_or(0.3, |stock| stock.3);
     if spot <= 0.0 { usual } else { usual * (1.0 - 0.6 * (strike / spot).ln()).clamp(0.5, 2.0) }
+}
+
+// ---- Dividends ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Dividend {
+    /// The first day that the share trades without it.
+    pub date: Date,
+    /// For one share.
+    pub amount: Money,
+}
+
+/// All dividends of a stock after a date, soonest first.
+fn dividends(symbol: &str, after: Date) -> impl Iterator<Item = Dividend> + use<> {
+    let amount = DIVIDENDS_PAID.iter().find(|paid| paid.0 == symbol).map(|paid| paid.1);
+    let (year, ..) = after.parts();
+    amount.into_iter().flat_map(move |cents| {
+        (year..)
+            .flat_map(|year| DIVIDEND_MONTHS.map(|month| Date::new(year, month, DIVIDEND_DAY)))
+            .map(Date::business_day)
+            .skip_while(move |&date| date <= after)
+            .map(move |date| Dividend { date, amount: Money::from_cents(cents) })
+    })
+}
+
+/// What one share pays after `from` and up to `to`.
+pub fn dividends_between(symbol: &str, from: Date, to: Date) -> f64 {
+    dividends(symbol, from)
+        .take_while(|dividend| dividend.date <= to)
+        .map(|dividend| dividend.amount.cents() as f64 / 100.0)
+        .sum()
+}
+
+pub fn next_dividend(symbol: &str, after: Date) -> Option<Dividend> {
+    dividends(symbol, after).next()
+}
+
+/// Pays the dividends that fell due since `before`. Each share loses what it paid out.
+fn pay_dividends(engine: &mut Engine, before: Date) -> Result<(), Error> {
+    let mut view = View::of(engine);
+    for (symbol, _) in DIVIDENDS_PAID {
+        if let Some(due) = next_dividend(symbol, before).filter(|due| due.date <= view.date) {
+            engine.pay_dividend(symbol, due.amount)?;
+            let spot = view.spots.entry(symbol.to_owned()).or_insert(0.0);
+            *spot = (*spot - due.amount.cents() as f64 / 100.0).max(limits(symbol).0);
+        }
+    }
+    publish(engine, &view);
+    Ok(())
 }
 
 // ---- Listings ----
@@ -489,7 +549,9 @@ fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {
 /// Ends the day, and lists new contracts in place of those that expired. Prices keep moving while
 /// the market is closed, so the next day starts with a jump.
 pub fn next_day(engine: &mut Engine) -> Result<Date, Error> {
+    let today = engine.date();
     let date = engine.end_day();
+    pay_dividends(engine, today)?;
     list_products(engine)?;
     overnight(engine);
     Ok(date)
