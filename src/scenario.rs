@@ -88,7 +88,11 @@ pub fn profit(engine: &Engine, account: AccountId, view: &View, shock: &Shock) -
                 view.theory(instrument).price * instrument.multiplier as f64
                     + instrument.accrued(view.date).cents() as f64 / 100.0
             };
-            qty as f64 * (value(&after) - value(view))
+            // Coupons leave the bond's value, but the account receives them.
+            let paid = instrument.coupon_dates(view.date, after.date).len() as f64
+                * instrument.coupon().cents() as f64
+                / 100.0;
+            qty as f64 * (value(&after) + paid - value(view))
         })
         .sum();
     (total * 100.0).round() / 100.0

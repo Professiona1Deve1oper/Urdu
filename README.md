@@ -1,7 +1,8 @@
 # Urdu
 
-An order management system for **paper trading**, written in Rust with Axum. The money is simulated,
-the companies are made up, and nothing connects to a real broker or market.
+An order management system for **paper trading** in stocks, options, futures, bonds, currencies and
+repos, written in Rust with Axum. The money is simulated, the companies are made up, and nothing
+connects to a real broker or market.
 
 ## Run it
 
@@ -9,7 +10,7 @@ the companies are made up, and nothing connects to a real broker or market.
 cargo run --release
 ```
 
-Then open <http://localhost:8080>. You start with one account holding 100,000.00. Data is kept in
+Then open <http://localhost:8080>. You start with one account holding 1,000,000.00. Data is kept in
 `data/urdu.db`; delete that folder to start again.
 
 | Setting | Default | |
@@ -18,6 +19,41 @@ Then open <http://localhost:8080>. You start with one account holding 100,000.00
 | `URDU_DATABASE` | `data/urdu.db` | Where the data is kept |
 
 There are no logins, so keep it on your own computer. Anyone who can reach the server can trade.
+
+## The products
+
+| | One unit is | You pay |
+|---|---|---|
+| Stock | 1 share | The full price. Selling short sets aside 50% as margin |
+| Option | A contract on 100 shares | The full price. Selling one you do not own sets aside margin |
+| Future | A contract on the stock index, a 10-year note or oil | Only margin, 2.5% to 10% of the value |
+| Bond | 1,000 of face value, priced per 100 | The price, plus the interest built up since the last coupon |
+| Currency pair | 1,000 euros, pounds or Australian dollars | Only margin, 5% of the value |
+| Repo | A loan backed by bonds | Interest, for 1, 7 or 30 days |
+
+**Yield curve.** It shows the interest rate for each length of loan, and it moves all the time. Bonds,
+futures and options are priced from it, so bonds fall when rates rise.
+
+**Options.** They can only be used at expiry, and pay the difference in cash. Prices come from the
+Black-Scholes model. The option chain shows how each price reacts: delta is the change when the stock
+gains 1.00, and "a day costs" is what one contract loses as a day passes.
+
+**Bonds.** They pay half their yearly interest every 6 months and 100% of face value at the end.
+Company bonds pay more than government bonds, for the risk of lending to a company. DV01 is how many
+dollars one bond loses when rates rise by 0.01%.
+
+**Repos.** You can borrow cash against bonds you own. You receive a little less than they are worth
+(the haircut, 2% to 12%) and cannot sell them until the loan is paid back. If the cash is not there on
+the last day, the loan is renewed for another day. You can also lend cash and earn interest. Borrowing
+is limited to 3 times what the account is worth.
+
+**The calendar.** The first day is 4 January 2027, and a day lasts until you press **End day**. Then
+day orders expire, futures and currencies pay their profit or loss in cash, expired contracts pay out,
+coupons are paid, repos end, and the date moves to the next business day. New contracts replace
+expired ones.
+
+**Risk.** The risk tab estimates what you would gain or lose if one thing moved, or on a day like a
+stock market crash. You can estimate a scenario of your own, or really make it happen.
 
 ## The rules
 
@@ -37,7 +73,7 @@ The time in force decides what happens to the part that cannot trade at once:
 
 | | |
 |---|---|
-| `day` | Waits until the session closes, then expires |
+| `day` | Waits until the day ends, then expires |
 | `gtc` | Waits until it is filled or canceled |
 | `ioc` | Fills what it can now and cancels the rest |
 | `fok` | Fills completely now, or not at all |
@@ -48,24 +84,32 @@ new ──> partially_filled ──> filled
 rejected (refused by a risk check, never reaches the market)
 ```
 
-**Trading.** Buyers pay the ask and sellers get the bid, up to the number of shares on offer. When a
+**Trading.** Buyers pay the ask and sellers get the bid, up to the quantity on offer. When a
 new quote arrives, the best-priced waiting order trades first, then the oldest. Raising an order's
 quantity or changing its price sends it to the back of the queue.
 
 **Risk checks.** Before an order or an amendment is accepted, it is checked against the account's
-trading halt, order size and value limits, position limit, available cash or shares, and a price band
-that catches typing mistakes. Open orders reserve their cash, fees included, or their shares.
+trading halt, order size and value limits, position limit, free money, and a price band that catches
+typing mistakes. The check assumes the worst: whichever open orders fill, at their worst prices, the
+account must still have enough. Orders that reduce risk are always allowed.
 
-**Accounts.** These are cash accounts: no borrowing and no short selling. Profit uses average cost.
-Fees default to 0.05%, rounded up to a cent per order.
+**Margin.** Losses on margin count against your free money at once, and gains only once they are paid
+out. When losses have used up a quarter of the margin, the account gets a margin call: open orders are
+canceled and its positions on margin are closed. Each position is margined by itself, so a hedge does
+not lower the margin.
 
-**Trading bot.** An optional bot with its own account, started from the trading screen. It compares
-the average price of the last 20 seconds with that of the last 60. When the short average rises above
-the long one it buys about 5,000.00 of shares, and when it falls back below, it sells. A stop order 1%
-below cost protects each position. The bot passes the same risk checks as you do, and halting its
-account stops it. It is there to show how a strategy uses the system, not to make money: simulated
-prices move at random, so there are no real trends to find, and every trade costs fees. In 40
-simulated runs of 4 hours it lost money every time, about 5.8% on average, mostly to fees.
+**Accounts.** Profit uses average cost. Fees are 0.05% for stocks and company bonds, 0.65 for an
+option contract, 1.50 for a future and 0.03 for a currency lot. Government bonds are free to trade.
+An account can be opened with `"limits": {"short_selling": false}` so it can only sell what it owns.
+
+**Trading bot.** An optional bot with its own account, started from the trading screen. It trades
+stocks only, and compares the average price of the last 20 seconds with that of the last 60. When
+the short average rises above the long one it buys about 5,000.00 of shares, and when it falls back
+below, it sells. A stop order 1% below cost protects each position. The bot passes the same risk
+checks as you do, and halting its account stops it. It is there to show how a strategy uses the
+system, not to make money: simulated prices move at random, so there are no real trends to find, and
+every trade costs fees. In 40 simulated runs of 4 hours it lost money every time, about 5.9% on
+average, mostly to fees.
 
 ## API
 
@@ -81,10 +125,15 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts`, `POST /api/accounts` | List or open accounts |
 | `GET /api/accounts/{id}` | Cash, profit and positions |
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
-| `GET /api/quotes` | Current prices |
+| `GET /api/accounts/{id}/activity` | Settlements, coupons, repos and margin calls, newest first |
+| `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
+| `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
+| `GET /api/repos?account=1`, `POST /api/repos` | List or agree repos |
+| `GET /api/market` | The date, the yield curve and every product with its prices |
+| `POST /api/market/shock` | Really move the market, with the same body as a scenario |
+| `POST /api/day/end` | End the day |
 | `GET /api/chart?account=1&symbol=NOVA` | The last 15 minutes of prices, with your trades and open orders |
 | `GET /api/bot`, `POST /api/bot/start`, `.../stop` | See, start or stop the trading bot |
-| `POST /api/session/close` | End the day and expire day orders |
 
 ```bash
 curl localhost:8080/api/orders -H 'content-type: application/json' -d '{
@@ -99,12 +148,17 @@ it is safe to retry. An order that fails a risk check is still recorded: it come
 
 ## How it works
 
-- `src/domain` holds the business rules, with no web, database or clock code.
+- `src/domain` holds the business rules, with no web, database or clock code. Good places to start
+  reading are `instrument.rs` (the products), `margin.rs` (how much money a position ties up) and
+  `settlement.rs` (the end of a day, repos and margin calls).
+- `src/pricing.rs` holds the models for options, bonds and the curve. Models only produce quotes and
+  estimates. The accounts are kept in exact cents.
 - `src/desk.rs` runs the engine on one thread, so two orders can never spend the same cash.
 - `src/journal.rs` saves every event in SQLite. No order is confirmed before it is on disk, and
   replaying the events at startup rebuilds everything.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
-- `src/market.rs` simulates prices, and `src/api.rs` is the HTTP interface.
+- `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, and `src/api.rs` is the HTTP
+  interface. The trading screen is in `static`.
 
 ## Tests
 
@@ -119,9 +173,16 @@ k6 run load/orders.js
 The load test needs a running server and [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/).
 It ramps up to 50 virtual users and opens its own accounts.
 
+One test trades every product at random through hundreds of days, with market shocks. After every step
+the books must balance to the cent, and replaying the journal must give the same accounts.
+
 ## Not included
 
-Logins, short selling, margin, linked orders (such as a profit target and a stop on the same
-shares), a trading calendar (the session is closed by hand) and
-connections to real brokers. All events stay in memory and are replayed at startup, so a very long
-history will make starting slower.
+- Logins and connections to real brokers.
+- Linked orders, such as a profit target and a stop on the same position.
+- Holidays, dividends, stock splits, companies that fail to pay, and exercising options early.
+- Interest on cash that sits in the account, and fees for borrowing shares to sell short.
+- Lower margin for positions that offset each other.
+- Extra security if bonds in a repo lose value before it ends.
+
+All events stay in memory and are replayed at startup, so a very long history makes starting slower.

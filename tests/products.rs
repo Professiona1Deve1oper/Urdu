@@ -413,6 +413,17 @@ fn scenarios_hurt_the_right_positions() {
     assert!((-45.0..-35.0).contains(&loss), "10-year bonds lose about 8 basis points: {loss}");
 }
 
+#[test]
+fn a_coupon_is_not_a_loss() {
+    let mut desk = full_market("1000000");
+    // This bond pays 21.25 tomorrow.
+    desk.trade("GOV-JAN37", Buy, 100);
+    let tomorrow = market::Shock { days: 1, ..market::Shock::default() };
+    let view = View::of(&desk.engine);
+    let profit = scenario::profit(&desk.engine, desk.account, &view, &tomorrow);
+    assert!((0.0..30.0).contains(&profit), "one day of interest is about 12.00: {profit}");
+}
+
 fn view_price(desk: &Desk, symbol: &str) -> f64 {
     desk.engine.quote(symbol).unwrap().mid().as_f64()
 }

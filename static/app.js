@@ -1,0 +1,591 @@
+// The trading screen. It asks the server for everything once a second and shows the answers.
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const ticket = $('ticket');
+const STATUS = { new: 'Working', partially_filled: 'Partly filled', filled: 'Filled', canceled: 'Canceled', expired: 'Expired', rejected: 'Rejected' };
+const isOpen = (order) => order.status === 'new' || order.status === 'partially_filled';
+let account = null;
+let market = null;
+const find = (symbol) => market?.instruments.find((i) => i.symbol === symbol);
+let clientOrderId = crypto.randomUUID();
+
+async function api(method, path, body) {
+  const response = await fetch('/api' + path, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error);
+  return answer;
+}
+
+// Text always goes in through textContent, so names can never become markup.
+function el(tag, className, ...content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...content);
+  return node;
+}
+function button(text, className, action) {
+  const node = el('button', className, text);
+  node.type = 'button';
+  node.onclick = action;
+  return node;
+}
+// Amounts arrive as exact text. This only adds separators and never does arithmetic.
+const amount = (text) => text.replace(/\B(?=(\d{3})+(?=\.))/g, ',');
+const shares = (count) => count.toLocaleString('en-US');
+const trend = (text) => (/^-/.test(text) ? 'down' : /[1-9]/.test(text) ? 'up' : '');
+const signed = (text) => (trend(text) === 'up' ? '+' : '') + amount(text);
+
+// Updates what is on screen to match a new version, without disturbing focus or scrolling.
+function morph(old, next) {
+  if (old.nodeName !== next.nodeName) return old.replaceWith(next);
+  if (old.nodeType === Node.TEXT_NODE) {
+    if (old.data !== next.data) old.data = next.data;
+    return;
+  }
+  for (const { name } of [...old.attributes]) if (!next.hasAttribute(name)) old.removeAttribute(name);
+  for (const { name, value } of next.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+  old.onclick = next.onclick;
+  const [before, after] = [[...old.childNodes], [...next.childNodes]];
+  after.forEach((child, i) => (before[i] ? morph(before[i], child) : old.append(child)));
+  before.slice(after.length).forEach((child) => child.remove());
+}
+function show(target, node) {
+  const box = $(target);
+  if (box.children.length === 1) morph(box.firstElementChild, node);
+  else box.replaceChildren(node);
+}
+
+function table(target, headings, rows, empty) {
+  if (!rows.length) return show(target, el('div', 'empty', empty));
+  const head = el('tr', '', ...headings.map((h) => el('th', h[0] === '#' ? 'n' : '', h.replace('#', ''))));
+  show(target, el('table', '', el('thead', '', head), el('tbody', '', ...rows)));
+}
+
+// A row of tabs. Each tab is [id, title], and the chosen id is kept on the row itself.
+function tabs(target, list, onPick) {
+  const pick = (id) => {
+    $(target).dataset.value = id;
+    [...$(target).children].forEach((tab, i) => tab.setAttribute('aria-selected', list[i][0] === id));
+    onPick(id);
+  };
+  $(target).replaceChildren(...list.map(([id, title]) => {
+    const tab = button(title, '', () => pick(id));
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected', id === list[0][0]);
+    return tab;
+  }));
+  $(target).dataset.value = list[0][0];
+}
+
+// ---- Market ----
+
+const PRODUCTS = [['stock', 'Stocks'], ['option', 'Options'], ['future', 'Futures'], ['bond', 'Bonds'], ['fx', 'Currencies']];
+const kindOf = (i) => i.product.type;
+const decimals = (i) => i.tick.split('.')[1].length;
+// Prices are shown with as many decimals as the product trades in. Averages get two more.
+function price(symbol, text, extra = 0) {
+  const instrument = find(symbol);
+  if (!instrument || !text) return text ? amount(text) : '–';
+  const [whole, fraction = ''] = text.split('.');
+  const places = decimals(instrument);
+  return amount(`${whole}.${fraction.padEnd(places, '0').slice(0, places + extra)}`);
+}
+const estimate = (number) => number.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const day = (text) => new Date(text + 'T12:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+
+function pick(i, side) {
+  const at = side === 'buy' ? i.ask : i.bid;
+  const node = button(price(i.symbol, at), `price ${side}`, () => fillTicket(i.symbol, side));
+  node.ariaLabel = `${side === 'buy' ? 'Buy' : 'Sell'} ${i.symbol} at ${at}`;
+  return node;
+}
+const nameOf = (i) => button(i.symbol, 'price', () => chartSymbol(i.symbol));
+const cell = (content, className = '') => el('td', className, content);
+
+function showMarket(latest) {
+  const changed = !market || market.instruments.length !== latest.instruments.length || market.date !== latest.date;
+  market = latest;
+  $('date').textContent = day(market.date);
+  if (changed) fillChoices();
+  showProducts();
+  showCurve();
+}
+
+function fillChoices() {
+  const symbol = ticket.symbol.value;
+  ticket.symbol.replaceChildren(...PRODUCTS.map(([kind, title]) => {
+    const group = document.createElement('optgroup');
+    group.label = title;
+    group.append(...market.instruments.filter((i) => kindOf(i) === kind).map((i) => new Option(i.symbol, i.symbol)));
+    return group;
+  }));
+  ticket.symbol.value = find(symbol) ? symbol : market.instruments.find((i) => kindOf(i) === 'stock').symbol;
+  if (!ticket.limit_price.value) ticket.limit_price.value = find(ticket.symbol.value).ask;
+
+  const options = market.instruments.filter((i) => kindOf(i) === 'option');
+  keepChoice($('underlying'), [...new Set(options.map((i) => i.product.underlying))].map((s) => [s, s]));
+  keepChoice($('expiry'), [...new Set(options.map((i) => i.product.expiry))].sort().map((d) => [d, `Expires ${day(d)}`]));
+  const bonds = market.instruments.filter((i) => kindOf(i) === 'bond');
+  keepChoice($('repo-form').symbol, bonds.map((i) => [i.symbol, i.symbol]));
+  keepChoice($('repo-form').days, market.rates.repo.map(({ days }) => [days, days === 1 ? '1 day' : `${days} days`]));
+  updateTicket();
+}
+function keepChoice(select, list) {
+  const { value } = select;
+  select.replaceChildren(...list.map(([id, text]) => new Option(text, id)));
+  if (list.some(([id]) => String(id) === value)) select.value = value;
+}
+
+function showProducts() {
+  const kind = $('products').dataset.value;
+  $('chain').hidden = kind !== 'option';
+  if (kind === 'option') return showChain();
+  const group = (i) => (kind === 'future' ? i.product.underlying : '');
+  const end = (i) => i.product.expiry ?? i.product.maturity ?? '';
+  const list = market.instruments.filter((i) => kindOf(i) === kind)
+    .sort((a, b) => group(a).localeCompare(group(b)) || end(a).localeCompare(end(b)));
+  const quotes = (i) => [cell(pick(i, 'sell'), 'n'), cell(pick(i, 'buy'), 'n')];
+  const sizes = (i) => cell(`${shares(i.bid_size)} / ${shares(i.ask_size)}`, 'n quiet');
+  const [headings, row] = {
+    stock: [['Symbol', 'Name', '#Bid', '#Ask', '#On offer'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i)]],
+    future: [['Symbol', 'Contract', 'Expires', '#Bid', '#Ask', '#On offer', '#One contract', '#Margin'],
+      (i) => [cell(i.name.split(',')[0], 'quiet name'), cell(day(i.product.expiry), 'quiet'), ...quotes(i), sizes(i),
+        cell(estimate(i.ask * i.multiplier), 'n'), cell(estimate(marginOf(i)), 'n')]],
+    bond: [['Symbol', 'Bond', '#Bid', '#Ask', '#Yield', '#Duration', '#DV01', '#Interest so far'],
+      (i) => [cell(i.name, 'quiet name'), ...quotes(i), cell(i.bond.yield_to_maturity.toFixed(3) + '%', 'n'),
+        cell(i.bond.duration.toFixed(1), 'n'), cell(i.bond.dv01.toFixed(2), 'n'), cell(i.accrued, 'n')]],
+    fx: [['Pair', 'Name', '#Bid', '#Ask', '#On offer', '#Margin for 1,000'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i), cell(estimate(marginOf(i)), 'n')]],
+  }[kind];
+  table('market', headings, list.map((i) => el('tr', '', cell(nameOf(i)), ...row(i))), 'Nothing trades here now.');
+}
+const marginOf = (i) => (i.ask * i.multiplier * i.product.margin_bps) / 10_000;
+
+function showChain() {
+  const [underlying, expiry] = [$('underlying').value, $('expiry').value];
+  const stock = find(underlying);
+  $('spot').textContent = `${underlying} trades at ${stock.bid} / ${stock.ask}. One contract covers 100 shares.`;
+  const list = market.instruments.filter((i) => kindOf(i) === 'option' && i.product.underlying === underlying && i.product.expiry === expiry);
+  const strikes = [...new Set(list.map((i) => Number(i.product.strike)))].sort((a, b) => a - b);
+  const rows = strikes.map((strike) => {
+    const side = (kind) => list.find((i) => i.product.kind === kind && Number(i.product.strike) === strike);
+    const [call, put] = [side('call'), side('put')];
+    const greeks = (i) => [cell(i.greeks.delta.toFixed(2), 'n quiet'), cell(i.volatility.toFixed(1) + '%', 'n quiet')];
+    const theta = (i) => cell((i.greeks.theta * 100).toFixed(2), 'n quiet');
+    return el('tr', '', theta(call), ...greeks(call), cell(pick(call, 'sell'), 'n'), cell(pick(call, 'buy'), 'n'),
+      cell(strike.toFixed(2), 'strike'), cell(pick(put, 'sell'), 'n'), cell(pick(put, 'buy'), 'n'), ...greeks(put), theta(put));
+  });
+  const wide = (text, span) => { const th = el('th', 'group', text); th.colSpan = span; return th; };
+  const headings = ['A day costs', 'Delta', 'Volatility', 'Bid', 'Ask', 'Strike', 'Bid', 'Ask', 'Delta', 'Volatility', 'A day costs'];
+  show('market', el('table', '', el('thead', '', el('tr', '', wide('Calls', 5), el('th', ''), wide('Puts', 5)),
+    el('tr', '', ...headings.map((h) => el('th', h === 'Strike' ? 'group' : 'n', h)))), el('tbody', '', ...rows)));
+}
+
+const term = (years) => (years < 1 ? `${years * 12}M` : `${years}Y`);
+function showCurve() {
+  // Square roots give the short end of the curve enough room to read.
+  const points = market.rates.curve.map(({ years, rate }) => ({ x: Math.sqrt(years), y: rate, text: rate.toFixed(2) + '%', term: term(years) }));
+  const at = (x) => points.find((p) => p.x === x)?.term;
+  lineChart($('curve'), { label: 'Yield curve', points, dots: true, xTicks: () => points.map((p) => ({ x: p.x, text: p.term })), xText: at, yText: (y) => y.toFixed(2) });
+  if ($('curve-table').open) table('curve-rows', ['Time', '#Rate'], points.map((p) => el('tr', '', cell(p.term), cell(p.text, 'n'))), '');
+}
+
+function fillTicket(symbol, side) {
+  const quote = find(symbol);
+  chartSymbol(symbol);
+  ticket.side.value = side;
+  ticket.limit_price.value = side === 'buy' ? quote.ask : quote.bid;
+  updateTicket();
+  ticket.qty.focus();
+}
+
+function chartSymbol(symbol) {
+  const old = find(ticket.symbol.value);
+  ticket.symbol.value = symbol;
+  if (old?.symbol !== symbol) {
+    ticket.limit_price.value = ticket.side.value === 'buy' ? find(symbol).ask : find(symbol).bid;
+    ticket.stop_price.value = '';
+  }
+  $('chart').chartState = undefined;
+  updateTicket();
+  refresh();
+}
+
+function showChart({ symbol, points, trades, orders }) {
+  const instrument = find(symbol);
+  const named = ['stock', 'fx'].includes(instrument && kindOf(instrument));
+  $('chart-title').textContent = named ? `${symbol} · ${instrument.name}` : instrument?.name ?? symbol;
+  const now = Number(points.at(-1)?.price);
+  const lines = orders
+    .map((o) => (isWaiting(o) ? ['Stop', o.stop_price] : ['Limit', o.limit_price]))
+    // A line far from the price would squash the chart flat. The orders table still shows it.
+    .filter(([, price]) => price && Math.abs(price / now - 1) < 0.02)
+    .map(([kind, price]) => ({ y: Number(price), text: `${kind} ${price}` }));
+  const describeTrade = (t) => `${t.side === 'buy' ? 'Bought' : 'Sold'} ${shares(t.qty)} at ${price(symbol, t.price)}`;
+  lineChart($('chart'), {
+    label: `${symbol} price`,
+    points: points.map((p) => ({ x: p.at, y: Number(p.price), text: price(symbol, p.price, 1) })),
+    marks: trades.map((t) => ({ x: Math.min(t.at, points.at(-1).at), y: Number(t.price), up: t.side === 'buy', text: describeTrade(t) })),
+    lines, xTicks: timeTicks, xText: (x) => clock(x), yText: (y) => y.toFixed(instrument ? decimals(instrument) : 2),
+  });
+  if (!$('chart-table').open) return;
+  const minutes = points.filter((p, i) => i === points.length - 1 || Math.floor(p.at / 60_000) !== Math.floor(points[i + 1].at / 60_000));
+  const rows = [
+    ...minutes.map((p) => [p.at, `Price ${price(symbol, p.price, 1)}`]),
+    ...trades.map((t) => [t.at, describeTrade(t)]),
+    ...lines.map((line) => [points.at(-1).at, `Open order: ${line.text}`]),
+  ].sort((a, b) => b[0] - a[0]);
+  table('chart-rows', ['Time', 'What'], rows.map(([at, text]) => el('tr', '', el('td', '', clock(at)), el('td', '', text))), 'No prices yet.');
+}
+ticket.symbol.onchange = () => chartSymbol(ticket.symbol.value);
+$('chart-table').ontoggle = () => refresh();
+
+function showAccount(a) {
+  const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
+  show('totals', el('dl', 'totals-row',
+    total('Total value', amount(a.equity)),
+    total('Free to use', amount(a.buying_power), trend(a.buying_power) === 'down' ? 'down' : ''),
+    total('Margin set aside', amount(a.margin)),
+    total('Held for open orders', amount(a.reserved)),
+    total('Unrealized profit', signed(a.unrealized), trend(a.unrealized)),
+    total('Realized profit', signed(a.realized), trend(a.realized)),
+    total('Interest', signed(a.interest), trend(a.interest)),
+    total('Borrowed', amount(a.borrowed)),
+    total('Fees paid', amount(a.fees)),
+  ));
+  $('halted').hidden = !a.halted;
+  $('halted').textContent = a.halted ? `Trading is halted: ${a.halted}` : '';
+  $('halt').textContent = a.halted ? 'Resume trading' : 'Halt trading';
+  $('halt').dataset.halted = a.halted ? 'yes' : '';
+  const held = a.positions.filter((p) => p.qty !== 0);
+  table('positions', ['Symbol', '#Quantity', '#Average price', '#Value', '#Margin', '#Unrealized', '#Realized', ''],
+    held.map((p) => el('tr', '',
+      cell(button(p.symbol, 'price', () => chartSymbol(p.symbol))), cell(shares(p.qty), 'n'), cell(price(p.symbol, p.avg_cost, 2), 'n'),
+      cell(amount(p.market_value), 'n'), cell(amount(p.margin), 'n'), cell(signed(p.unrealized), 'n ' + trend(p.unrealized)),
+      cell(signed(p.realized), 'n ' + trend(p.realized)), cell(button('Close', 'small', () => closePosition(p)), 'n'))),
+    'No positions yet. Negative quantities are short positions.');
+  $('positions').dataset.held = JSON.stringify(Object.fromEntries(held.map((p) => [p.symbol, p.qty])));
+}
+
+// Fills in the order that would close a position. Nothing is sent until the button is pressed.
+function closePosition(position) {
+  fillTicket(position.symbol, position.qty > 0 ? 'sell' : 'buy');
+  ticket.qty.value = Math.abs(position.qty);
+  ticket.type.value = 'market';
+  updateTicket();
+}
+
+const isWaiting = (order) => isOpen(order) && order.stop_price && !order.triggered;
+function priceOf(order) {
+  const limit = order.limit_price ? price(order.symbol, order.limit_price) : 'Market';
+  return order.stop_price ? `${limit}, stop ${price(order.symbol, order.stop_price)}` : limit;
+}
+
+function showOrders(orders) {
+  table('orders', ['Order', 'Side', 'Symbol', '#Filled', '#Price', '#Average price', 'Status', '', ''],
+    orders.map((o) => el('tr', '',
+      el('td', '', button('#' + o.id, 'small', () => showDetails(o.id))),
+      el('td', o.side, o.side === 'buy' ? 'Buy' : 'Sell'), el('td', '', o.symbol),
+      el('td', 'n', `${shares(o.filled)} of ${shares(o.qty)}`), el('td', 'n', priceOf(o)),
+      el('td', 'n', price(o.symbol, o.avg_price, 2)), el('td', '', isWaiting(o) ? 'Waiting for stop' : STATUS[o.status]),
+      el('td', 'reason', o.reason || ''),
+      el('td', 'n', isOpen(o) ? button('Cancel', 'small', () => act(() => api('POST', `/orders/${o.id}/cancel`))) : ''))),
+    'No orders to show.');
+}
+
+function describe({ event: e }) {
+  const at = (pricing) => {
+    if (pricing === 'market') return 'at the market price';
+    if (pricing.limit) return `at ${pricing.limit} or better`;
+    const { stop, limit } = pricing.stop;
+    return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
+  };
+  switch (e.type) {
+    case 'order_accepted': return `Accepted: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}`;
+    case 'order_rejected': return `Rejected: ${e.reason}`;
+    case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
+    case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
+    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, fee ${e.fee}${/[1-9]/.test(e.accrued) ? `, bond interest ${e.accrued}` : ''}`;
+    case 'order_canceled': return `Canceled: ${e.reason}`;
+    case 'order_expired': return `Expired: ${e.reason}`;
+    case 'account_opened': return `Account opened with ${amount(e.deposit)}`;
+    case 'trading_halted': return `Trading halted: ${e.reason}`;
+    case 'trading_resumed': return 'Trading resumed';
+    case 'margin_called': return `Margin call: ${amount(e.shortfall)} short, so positions on margin are being closed`;
+    case 'position_settled': return `${e.symbol} settled for the day at ${e.price}`;
+    case 'position_expired': return `${e.symbol} ended and was paid out at ${e.price}`;
+    case 'coupon_paid': return `${e.symbol} paid ${amount(e.amount)} interest`;
+    case 'repo_opened': return `Repo #${e.repo.id}: ${e.repo.direction === 'borrow' ? 'borrowed' : 'lent'} ${amount(e.repo.cash)} until ${day(e.repo.end)} against ${shares(e.repo.qty)} ${e.repo.symbol}`;
+    case 'repo_closed': return `Repo #${e.repo} ended: ${signed(e.cash)}, including ${signed(e.interest)} interest`;
+  }
+}
+
+async function showDetails(id) {
+  const order = await api('GET', '/orders/' + id);
+  $('details-title').textContent = `Order #${id}: ${order.side} ${order.symbol}`;
+  $('history').replaceChildren(...order.history.map((h) =>
+    el('li', '', describe(h), el('span', 'quiet', '  ' + new Date(h.at).toLocaleTimeString()))));
+  $('details-message').textContent = '';
+  const amend = $('amend');
+  amend.hidden = !isOpen(order);
+  amend.qty.value = order.qty;
+  // Only prices that can still be changed are shown.
+  for (const [name, usable] of [['limit_price', order.limit_price], ['stop_price', isWaiting(order)]]) {
+    amend[name].value = order[name] || '';
+    amend[name].disabled = !usable;
+    amend[name].parentElement.hidden = !usable;
+  }
+  amend.onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      await api('PATCH', '/orders/' + id, {
+        qty: Number(amend.qty.value),
+        ...prices(amend),
+      });
+      await Promise.all([showDetails(id), refresh()]);
+    } catch (error) {
+      $('details-message').textContent = error.message;
+    }
+  };
+  if (!$('details').open) $('details').showModal();
+}
+
+function say(text, className = '') {
+  $('message').className = 'wide ' + className;
+  $('message').textContent = text;
+}
+
+async function act(action) {
+  try {
+    await action();
+  } catch (error) {
+    say(error.message, 'down');
+  }
+  await refresh();
+}
+
+// The price fields that apply to this kind of order.
+function prices(form) {
+  const used = ['limit_price', 'stop_price'].filter((name) => !form[name].disabled);
+  return Object.fromEntries(used.map((name) => [name, form[name].value]));
+}
+
+function updateTicket() {
+  const selling = ticket.side.value === 'sell';
+  const stopOnly = [...ticket.type.options].find((option) => option.value === 'stop');
+  stopOnly.disabled = !selling;
+  if (!selling && ticket.type.value === 'stop') ticket.type.value = 'stop_limit';
+  const type = ticket.type.value;
+  const stops = type.startsWith('stop');
+  ticket.limit_price.disabled = type === 'market' || type === 'stop';
+  ticket.stop_price.disabled = !stops;
+  for (const name of ['limit_price', 'stop_price']) ticket[name].parentElement.hidden = ticket[name].disabled;
+  for (const option of ticket.time_in_force.options) {
+    const waits = ['day', 'gtc'].includes(option.value);
+    option.disabled = type === 'market' ? waits : stops && !waits;
+  }
+  if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = stops ? 'gtc' : 'ioc';
+  const instrument = find(ticket.symbol.value);
+  const stopHint = !stops ? '' : selling
+    ? ' Sells once the bid falls to the stop price. Use it to limit a loss.'
+    : ' Buys once the ask rises to the stop price, and never above the limit.';
+  $('hint').textContent = (instrument ? explain(instrument, selling) : '') + stopHint;
+  const submit = ticket.querySelector('.submit');
+  submit.textContent = selling ? 'Sell' : 'Buy';
+  submit.classList.toggle('selling', selling);
+}
+
+// What the order is about, in words. The amounts are estimates; the server works out the exact ones.
+function explain(i, selling) {
+  const qty = Number(ticket.qty.value) || 0;
+  const at = Number((!ticket.limit_price.disabled && ticket.limit_price.value) || (selling ? i.bid : i.ask));
+  const value = estimate(at * i.multiplier * qty);
+  const units = {
+    stock: 'shares', option: 'contracts of 100 shares', bond: 'bonds of 1,000', fx: `lots of 1,000 ${i.product.base}`,
+    future: `contracts of ${shares(i.multiplier)} times the price`,
+  }[kindOf(i)];
+  const held = JSON.parse($('positions').dataset.held || '{}')[i.symbol] || 0;
+  let text = `${shares(qty)} ${qty === 1 ? units.replace(/^(\w+)s\b/, '$1') : units}, worth about ${value}.`;
+  if (kindOf(i) === 'bond') text += ` Built-up interest of ${i.accrued} a bond is added.`;
+  if (i.product.margin_bps) text += ` Only ${i.product.margin_bps / 100}% of that is set aside as margin.`;
+  else if (selling && qty > Math.max(held, 0) && kindOf(i) !== 'bond') text += ' You would be selling short, which needs margin.';
+  return text;
+}
+
+ticket.oninput = updateTicket;
+ticket.onsubmit = async (event) => {
+  event.preventDefault();
+  const submit = ticket.querySelector('.submit');
+  submit.disabled = true;
+  try {
+    const order = await api('POST', '/orders', {
+      account, client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
+      type: ticket.type.value, qty: Number(ticket.qty.value), time_in_force: ticket.time_in_force.value,
+      ...prices(ticket),
+    });
+    const failed = order.status === 'rejected';
+    const status = isWaiting(order) ? `waiting for ${order.stop_price}` : STATUS[order.status].toLowerCase();
+    say(`Order #${order.id}: ${status}${order.reason ? ', ' + order.reason : ''}`, failed ? 'down' : '');
+    clientOrderId = crypto.randomUUID();
+  } catch (error) {
+    // After a lost connection the id stays the same, so trying again cannot place it twice.
+    if (!(error instanceof TypeError)) clientOrderId = crypto.randomUUID();
+    say(error.message, 'down');
+  }
+  submit.disabled = false;
+  await refresh();
+};
+$('accounts').onchange = (event) => { account = Number(event.target.value); refresh(); };
+$('filter').onchange = refresh;
+$('close-details').onclick = () => $('details').close();
+$('end-day').onclick = () => {
+  if (confirm('End the day? This expires day orders, settles futures, options, interest and repos, and moves every account to the next business day.')) act(() => api('POST', '/day/end'));
+};
+$('halt').onclick = () => act(() => $('halt').dataset.halted
+  ? api('POST', `/accounts/${account}/resume`)
+  : api('POST', `/accounts/${account}/halt`, {}));
+
+function showBot(bot) {
+  const status = !bot.running ? 'Stopped.'
+    : bot.prices_needed ? `Watching prices. It can trade in ${bot.prices_needed} seconds.`
+    : 'Running, and looking for trends.';
+  $('bot').textContent = bot.running ? 'Stop bot' : 'Start bot';
+  $('bot').dataset.running = bot.running ? 'yes' : '';
+  $('bot-status').textContent = status;
+  $('bot-account').hidden = !bot.running || bot.account === account;
+  $('bot-account').onclick = () => { account = bot.account; $('accounts').value = account; refresh(); };
+}
+$('bot').onclick = () => act(async () => {
+  await api('POST', $('bot').dataset.running ? '/bot/stop' : '/bot/start');
+  await loadAccounts();
+});
+
+async function loadAccounts() {
+  const accounts = await api('GET', '/accounts');
+  account ??= accounts[0].id;
+  $('accounts').replaceChildren(...accounts.map((a) => new Option(a.name, a.id, false, a.id === account)));
+}
+
+// ---- Repos and risk ----
+
+const repoForm = $('repo-form');
+function showRepoHint() {
+  const { direction, symbol, qty, days } = Object.fromEntries(new FormData(repoForm));
+  const bond = find(symbol);
+  const rate = market?.rates.repo.find((r) => String(r.days) === days);
+  if (!bond || !rate) return;
+  const cash = (bond.bid * 10 + Number(bond.accrued)) * qty * (1 - bond.product.haircut_bps / 10_000);
+  const paid = rate.rate + (direction === 'borrow' ? 0.05 : -0.05);
+  $('repo-hint').textContent = direction === 'borrow'
+    ? `You receive about ${estimate(cash)} and pay about ${paid.toFixed(2)}% a year. The bonds stay yours but cannot be sold until you pay it back. The lender keeps ${bond.product.haircut_bps / 100}% of their value as a safety margin.`
+    : `You lend about ${estimate(cash)} and earn about ${paid.toFixed(2)}% a year. The bonds are your security.`;
+}
+repoForm.oninput = showRepoHint;
+repoForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const { direction, symbol, qty, days } = Object.fromEntries(new FormData(repoForm));
+  try {
+    await api('POST', '/repos', { account, direction, symbol, qty: Number(qty), days: Number(days) });
+  } catch (error) {
+    $('repo-hint').textContent = error.message;
+    return;
+  }
+  await refresh();
+};
+
+function showRepos(repos) {
+  table('repo-list', ['Repo', 'Kind', 'Bond', '#Bonds', '#Cash', '#Rate', '#Interest so far', 'Ends'], repos.map((r) => el('tr', '',
+    cell('#' + r.id), cell(r.direction === 'borrow' ? 'Borrowed' : 'Lent'), cell(r.symbol), cell(shares(r.qty), 'n'),
+    cell(amount(r.cash), 'n'), cell((r.rate_bps / 100).toFixed(2) + '%', 'n'), cell(amount(r.interest), 'n'), cell(day(r.end)))),
+  'No open repos. To borrow, buy some bonds first.');
+}
+
+const profitText = (number) => (number > 0 ? '+' : '') + estimate(number);
+const profitClass = (number) => (number > 0 ? 'up' : number < 0 ? 'down' : '');
+function showRisk(risk) {
+  for (const list of ['sensitivities', 'stresses']) {
+    table(list, ['What happens', '#Your profit or loss'], risk[list].map(({ name, profit }) =>
+      el('tr', '', cell(name, 'name'), cell(profitText(profit), 'n ' + profitClass(profit)))), '');
+  }
+}
+const scenario = $('scenario');
+const shockOf = () => Object.fromEntries([...new FormData(scenario)].map(([name, value]) => [name, Number(value) || 0]));
+function sayScenario(text, className = '') {
+  $('scenario-result').className = 'note-line ' + className;
+  $('scenario-result').textContent = text;
+}
+scenario.onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    const { profit } = await api('POST', `/accounts/${account}/scenario`, shockOf());
+    sayScenario(`Your positions would change by about ${profitText(profit)}.`, profitClass(profit));
+  } catch (error) {
+    sayScenario(error.message, 'down');
+  }
+};
+$('shock').onclick = async () => {
+  if (!confirm('Really move the market? Prices and rates change for every account, and stop orders and margin calls can follow. Volatility and days are left out.')) return;
+  try {
+    await api('POST', '/market/shock', shockOf());
+    sayScenario('The market has moved.');
+  } catch (error) {
+    sayScenario(error.message, 'down');
+  }
+  await refresh();
+};
+
+function showActivity(list) {
+  const items = list.map((recorded) => el('li', '', describe(recorded), el('span', 'quiet', '  ' + clock(recorded.at))));
+  show('activity', el('ol', 'log', ...items));
+}
+
+const PANELS = [['positions', 'Positions'], ['orders', 'Orders'], ['repos', 'Repo desk'], ['risk', 'Risk'], ['activity', 'Activity']];
+function showPanel(id) {
+  for (const [name] of PANELS) $(name).hidden = name !== id;
+  $('filter').hidden = id !== 'orders';
+  refresh();
+}
+tabs('products', PRODUCTS, showProducts);
+tabs('panels', PANELS, showPanel);
+for (const id of ['underlying', 'expiry']) $(id).onchange = showChain;
+
+async function refresh() {
+  const wanted = account;
+  if (wanted === null) return;
+  try {
+    const panel = $('panels').dataset.value;
+    const extra = { repos: ['/repos?account=' + wanted, showRepos], risk: [`/accounts/${wanted}/risk`, showRisk], activity: [`/accounts/${wanted}/activity`, showActivity] }[panel];
+    const [latest, bot, summary, orders, details] = await Promise.all([
+      api('GET', '/market'), api('GET', '/bot'), api('GET', '/accounts/' + wanted),
+      api('GET', `/orders?account=${wanted}&open=${$('filter').value}`), extra && api('GET', extra[0]),
+    ]);
+    if (wanted !== account) return;
+    showMarket(latest);
+    showBot(bot);
+    showAccount(summary);
+    showOrders(orders);
+    if (extra) extra[1](details);
+    if (panel === 'repos' && !$('repo-hint').textContent) showRepoHint();
+    const symbol = ticket.symbol.value;
+    const chart = await api('GET', `/chart?account=${wanted}&symbol=${symbol}`);
+    if (wanted === account && ticket.symbol.value === symbol) showChart(chart);
+    document.title = 'Urdu';
+  } catch (error) {
+    document.title = 'Urdu (not connected)';
+    $('halted').hidden = false;
+    $('halted').textContent = 'Not connected to the server. Trying again.';
+    if (!(error instanceof TypeError && /fetch/i.test(error.message))) console.error(error);
+  }
+}
+
+async function start() {
+  await loadAccounts();
+  showPanel('positions');
+  await refresh();
+  setInterval(refresh, 1000);
+}
+start();

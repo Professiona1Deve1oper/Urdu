@@ -33,7 +33,7 @@
   header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
   header select { width: auto; }
   header .note { color: var(--quiet); margin-right: auto; }
-  main { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 16px; padding: 16px 20px; max-width: 1500px; margin: auto; }
+  main { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; padding: 16px 20px; max-width: 1560px; margin: auto; }
   .column { display: grid; gap: 16px; align-content: start; min-width: 0; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; min-width: 0; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); min-height: 48px; }
@@ -42,18 +42,15 @@
   th, td { text-align: left; padding: 7px 14px; white-space: nowrap; }
   th { font-weight: 500; color: var(--quiet); font-size: 13px; }
   tbody tr { border-top: 1px solid var(--line); }
-  .market th, .market td { padding-inline: 7px; }
-  .market :is(th, td):first-child { padding-left: 14px; }
-  .market :is(th, td):last-child { padding-right: 14px; }
   .n { text-align: right; }
   .quiet { color: var(--quiet); }
   .reason { white-space: normal; min-width: 170px; color: var(--quiet); font-size: 13px; }
   .up, .buy { color: var(--buy); }
   .down, .sell { color: var(--sell); }
   .empty { padding: 18px 14px; color: var(--quiet); }
-  .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); margin: 0; padding: 12px 14px; gap: 12px; }
-  .totals dt { color: var(--quiet); font-size: 13px; }
-  .totals dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .totals-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 0; padding: 12px 14px; gap: 12px; }
+  .totals-row dt { color: var(--quiet); font-size: 13px; }
+  .totals-row dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .price { border: 0; padding: 2px 5px; margin: -2px -5px; font-variant-numeric: tabular-nums; }
   .price:hover { background: var(--page); }
   form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 14px; }
@@ -75,7 +72,7 @@
   .bot { padding: 12px 14px; }
   .bot p { margin: 0 0 8px; }
   .chart { position: relative; }
-  .chart svg { display: block; touch-action: pan-y; }
+  .chart svg { display: block; max-width: 100%; touch-action: pan-y; }
   .chart text { fill: var(--quiet); font-size: 12px; font-variant-numeric: tabular-nums; }
   .chart .end { fill: var(--text); font-weight: 600; }
   .chart .halo { paint-order: stroke; stroke: var(--panel); stroke-width: 4px; }
@@ -104,26 +101,39 @@
   .buttons { display: flex; justify-content: flex-end; gap: 8px; }
   [hidden] { display: none !important; }
   @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px; } header { padding: 12px; } }
+  .tabs { display: flex; flex-wrap: wrap; gap: 2px; }
+  .tabs button { border-color: transparent; color: var(--quiet); }
+  .tabs [aria-selected=true] { border-color: var(--line); background: var(--page); color: var(--text); font-weight: 600; }
+  .market { min-height: 268px; }
+  .market th, .market td { padding: 5px 12px; }
+  .charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+  .strike { text-align: center; font-weight: 600; background: var(--page); }
+  .group { text-align: center; }
+  .chain { display: flex; gap: 8px; padding: 8px 12px; align-items: center; flex-wrap: wrap; }
+  .chain select { width: auto; }
+  .fields { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); align-items: end; }
+  .fields button { padding: 7px 11px; white-space: nowrap; }
+  .name { white-space: normal; min-width: 150px; }
+  .note-line { margin: 0; padding: 0 14px 12px; min-height: 1.45em; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; }
+  h3 { font-size: 14px; margin: 0; padding: 12px 14px 4px; }
+  .log { margin: 0; padding: 10px 14px 10px 14px; list-style: none; max-height: 420px; overflow: auto; }
+  .log li { padding: 4px 0; }
+  @media (max-width: 1150px) { .charts, .split { grid-template-columns: minmax(0, 1fr); } }
 </style>
 </head>
 <body>
 <header>
   <h1>Urdu</h1>
   <span class="note">Paper trading: simulated money and made-up companies</span>
+  <strong id="date"></strong>
   <select id="accounts" aria-label="Account"></select>
-  <button id="close-session" title="Ends the day, which expires all open day orders">Close session</button>
+  <button id="end-day" title="Settles profits, interest and expiries, then moves to the next business day">End day</button>
   <button id="halt">Halt trading</button>
 </header>
 <p id="halted" role="status" hidden></p>
 <main>
   <div class="column">
-    <section>
-      <div class="head"><h2>Market</h2><span class="quiet">Pick a price to trade</span></div>
-      <div class="scroll"><table class="market">
-        <thead><tr><th>Symbol</th><th class="n">Bid</th><th class="n">Ask</th><th class="n">Shares</th></tr></thead>
-        <tbody id="quotes"></tbody>
-      </table></div>
-    </section>
     <section>
       <div class="head"><h2>New order</h2></div>
       <form id="ticket">
@@ -131,13 +141,13 @@
           <label><input type="radio" name="side" value="buy" checked><span>Buy</span></label>
           <label><input type="radio" name="side" value="sell"><span>Sell</span></label>
         </div>
-        <label>Symbol<select name="symbol"></select></label>
+        <label class="wide">Symbol<select name="symbol"></select></label>
         <label>Quantity<input name="qty" type="number" min="1" step="1" value="10" required></label>
         <label>Type<select name="type"><option value="limit">Limit</option><option value="market">Market</option><option value="stop">Stop</option><option value="stop_limit">Stop with limit</option></select></label>
-        <label>Stop price<input name="stop_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
-        <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
+        <label>Stop price<input name="stop_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" required></label>
+        <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" required></label>
         <label class="wide">Time in force<select name="time_in_force">
-          <option value="day">Day: until the session closes</option>
+          <option value="day">Day: until the day ends</option>
           <option value="gtc">Good till canceled</option>
           <option value="ioc">Immediate or cancel the rest</option>
           <option value="fok">Fill completely or cancel</option>
@@ -157,28 +167,75 @@
     </section>
   </div>
   <div class="column">
-    <section><dl class="totals" id="totals"></dl></section>
+    <section><div id="totals"></div></section>
     <section>
-      <div class="head"><h2 id="chart-title">Price</h2>
+      <div class="head"><h2>Market</h2><div class="tabs" role="tablist" aria-label="Products" id="products"></div></div>
+      <div class="market">
+        <div class="chain" id="chain" hidden>
+          <select id="underlying" aria-label="Stock"></select>
+          <select id="expiry" aria-label="Expiry"></select>
+          <span class="quiet" id="spot"></span>
+        </div>
+        <div class="scroll" id="market"></div>
+      </div>
+    </section>
+    <div class="charts">
+      <section>
+        <div class="head"><h2 id="chart-title">Price</h2>
         <span class="key">
           <span><svg width="12" height="11" aria-hidden="true"><path class="up-mark" d="M6,0 l6,11 h-12 z"/></svg>You bought</span>
           <span><svg width="12" height="11" aria-hidden="true"><path class="down-mark" d="M6,11 l6,-11 h-12 z"/></svg>You sold</span>
         </span>
-      </div>
-      <div class="pad">
-        <div id="chart"></div>
-        <details id="chart-table"><summary>Show as a table</summary><div class="scroll" id="chart-rows"></div></details>
-      </div>
-    </section>
+        </div>
+        <div class="pad">
+          <div id="chart"></div>
+          <details id="chart-table"><summary>Show as a table</summary><div class="scroll" id="chart-rows"></div></details>
+        </div>
+      </section>
+      <section>
+        <div class="head"><h2>Yield curve</h2><span class="quiet">Percent a year</span></div>
+        <div class="pad">
+          <div id="curve"></div>
+          <details id="curve-table"><summary>Show as a table</summary><div class="scroll" id="curve-rows"></div></details>
+        </div>
+      </section>
+    </div>
     <section>
-      <div class="head"><h2>Positions</h2></div>
-      <div class="scroll" id="positions"></div>
-    </section>
-    <section>
-      <div class="head"><h2>Orders</h2>
+      <div class="head"><div class="tabs" role="tablist" aria-label="Account details" id="panels"></div>
         <select id="filter" aria-label="Which orders" style="width:auto"><option value="false">Latest 50</option><option value="true">Open only</option></select>
       </div>
-      <div class="scroll" id="orders"></div>
+      <div class="scroll" id="positions" role="tabpanel"></div>
+      <div class="scroll" id="orders" role="tabpanel"></div>
+      <div id="repos" role="tabpanel">
+        <form id="repo-form" class="fields">
+          <label>What to do<select name="direction"><option value="borrow">Borrow against bonds</option><option value="lend">Lend cash</option></select></label>
+          <label>Bond<select name="symbol"></select></label>
+          <label>Bonds<input name="qty" type="number" min="1" step="1" value="10" required></label>
+          <label>Term<select name="days"></select></label>
+          <button>Agree repo</button>
+        </form>
+        <p class="note-line quiet" id="repo-hint"></p>
+        <div class="scroll" id="repo-list"></div>
+      </div>
+      <div id="risk" role="tabpanel">
+        <div class="split">
+          <div><h3>If one thing moves</h3><div class="scroll" id="sensitivities"></div></div>
+          <div><h3>On a bad (or very good) day</h3><div class="scroll" id="stresses"></div></div>
+        </div>
+        <h3>Your own scenario</h3>
+        <form id="scenario" class="fields">
+          <label>Stocks, %<input name="stocks" type="number" step="any" value="-10"></label>
+          <label>Rates, basis points<input name="rates" type="number" step="any" value="0"></label>
+          <label>Oil, %<input name="oil" type="number" step="any" value="0"></label>
+          <label>Currencies, %<input name="currencies" type="number" step="any" value="0"></label>
+          <label>Volatility, points<input name="volatility" type="number" step="any" value="0"></label>
+          <label>Days later<input name="days" type="number" min="0" max="365" step="1" value="0"></label>
+          <button>Estimate</button>
+          <button type="button" id="shock" title="Moves stocks, rates, oil and currencies for every account">Make it happen</button>
+        </form>
+        <p class="note-line" id="scenario-result" role="status"></p>
+      </div>
+      <div id="activity" role="tabpanel"></div>
     </section>
   </div>
 </main>
@@ -187,347 +244,14 @@
   <ol id="history"></ol>
   <form id="amend">
     <label>Quantity<input name="qty" type="number" min="1" step="1" required></label>
-    <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
-    <label>Stop price<input name="stop_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="A price such as 12.50" required></label>
+    <label>Limit price<input name="limit_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" required></label>
+    <label>Stop price<input name="stop_price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" required></label>
     <div class="buttons wide"><button>Save changes</button></div>
   </form>
   <p id="details-message" class="down" role="status"></p>
   <div class="buttons"><button id="close-details">Close</button></div>
 </dialog>
 <script src="/chart.js"></script>
-<script>
-const $ = (id) => document.getElementById(id);
-const ticket = $('ticket');
-const STATUS = { new: 'Working', partially_filled: 'Partly filled', filled: 'Filled', canceled: 'Canceled', expired: 'Expired', rejected: 'Rejected' };
-const isOpen = (order) => order.status === 'new' || order.status === 'partially_filled';
-let account = null;
-let clientOrderId = crypto.randomUUID();
-
-async function api(method, path, body) {
-  const response = await fetch('/api' + path, {
-    method,
-    headers: { 'content-type': 'application/json' },
-    body: body && JSON.stringify(body),
-  });
-  const answer = await response.json();
-  if (!response.ok) throw new Error(answer.error);
-  return answer;
-}
-
-// Text always goes in through textContent, so names can never become markup.
-function el(tag, className, ...content) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  node.append(...content);
-  return node;
-}
-function button(text, className, action) {
-  const node = el('button', className, text);
-  node.type = 'button';
-  node.onclick = action;
-  return node;
-}
-// Amounts arrive as exact text. This only adds separators and never does arithmetic.
-const amount = (text) => text.replace(/\B(?=(\d{3})+(?=\.))/g, ',');
-const shares = (count) => count.toLocaleString('en-US');
-const trend = (text) => (/^-/.test(text) ? 'down' : /[1-9]/.test(text) ? 'up' : '');
-const signed = (text) => (trend(text) === 'up' ? '+' : '') + amount(text);
-
-function table(target, headings, rows, empty) {
-  if (!rows.length) return $(target).replaceChildren(el('div', 'empty', empty));
-  const head = el('tr', '', ...headings.map((h) => el('th', h[0] === '#' ? 'n' : '', h.replace('#', ''))));
-  $(target).replaceChildren(el('table', '', el('thead', '', head), el('tbody', '', ...rows)));
-}
-
-function showQuotes(quotes) {
-  const select = ticket.symbol;
-  if (select.options.length !== quotes.length) {
-    select.replaceChildren(...quotes.map((q) => new Option(q.symbol, q.symbol)));
-    if (!ticket.limit_price.value) ticket.limit_price.value = quotes[0].ask;
-  }
-  const rows = $('quotes');
-  if (rows.children.length !== quotes.length) {
-    rows.replaceChildren(...quotes.map((q) => {
-      const pick = (side) => button('', 'price ' + (side === 'buy' ? 'buy' : 'sell'), () => fillTicket(q.symbol, side));
-      const row = el('tr', '', el('td', '', button(q.symbol, 'price', () => chartSymbol(q.symbol))), el('td', 'n', pick('sell')), el('td', 'n', pick('buy')), el('td', 'n quiet'));
-      row.title = q.name;
-      return row;
-    }));
-  }
-  quotes.forEach((q, i) => {
-    const [, bid, ask, size] = rows.children[i].children;
-    bid.firstChild.textContent = q.bid;
-    bid.firstChild.ariaLabel = `Sell ${q.symbol} at ${q.bid}`;
-    ask.firstChild.textContent = q.ask;
-    ask.firstChild.ariaLabel = `Buy ${q.symbol} at ${q.ask}`;
-    size.textContent = `${shares(q.bid_size)} / ${shares(q.ask_size)}`;
-  });
-  showQuotes.latest = quotes;
-}
-
-function fillTicket(symbol, side) {
-  const quote = showQuotes.latest.find((q) => q.symbol === symbol);
-  chartSymbol(symbol);
-  ticket.side.value = side;
-  ticket.limit_price.value = side === 'buy' ? quote.ask : quote.bid;
-  updateTicket();
-  ticket.qty.focus();
-}
-
-function chartSymbol(symbol) {
-  ticket.symbol.value = symbol;
-  $('chart').chartState = undefined;
-  refresh();
-}
-
-function showChart({ symbol, points, trades, orders }) {
-  const name = showQuotes.latest.find((q) => q.symbol === symbol)?.name;
-  $('chart-title').textContent = `${symbol} · ${name}`;
-  const now = Number(points.at(-1)?.price);
-  const lines = orders
-    .map((o) => (isWaiting(o) ? ['Stop', o.stop_price] : ['Limit', o.limit_price]))
-    // A line far from the price would squash the chart flat. The orders table still shows it.
-    .filter(([, price]) => price && Math.abs(price / now - 1) < 0.02)
-    .map(([kind, price]) => ({ y: Number(price), text: `${kind} ${amount(price)}` }));
-  const describeTrade = (t) => `${t.side === 'buy' ? 'Bought' : 'Sold'} ${shares(t.qty)} at ${amount(t.price)}`;
-  lineChart($('chart'), {
-    label: `${symbol} price`,
-    points: points.map((p) => ({ x: p.at, y: Number(p.price), text: amount(p.price) })),
-    marks: trades.map((t) => ({ x: Math.min(t.at, points.at(-1).at), y: Number(t.price), up: t.side === 'buy', text: describeTrade(t) })),
-    lines, xTicks: timeTicks, xText: (x) => clock(x), yText: (y) => y.toFixed(2),
-  });
-  if (!$('chart-table').open) return;
-  const minutes = points.filter((p, i) => i === points.length - 1 || Math.floor(p.at / 60_000) !== Math.floor(points[i + 1].at / 60_000));
-  const rows = [
-    ...minutes.map((p) => [p.at, `Price ${amount(p.price)}`]),
-    ...trades.map((t) => [t.at, describeTrade(t)]),
-    ...lines.map((line) => [points.at(-1).at, `Open order: ${line.text}`]),
-  ].sort((a, b) => b[0] - a[0]);
-  table('chart-rows', ['Time', 'What'], rows.map(([at, text]) => el('tr', '', el('td', '', clock(at)), el('td', '', text))), 'No prices yet.');
-}
-ticket.symbol.onchange = () => chartSymbol(ticket.symbol.value);
-$('chart-table').ontoggle = () => refresh();
-
-function showAccount(a) {
-  const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
-  $('totals').replaceChildren(
-    total('Total value', amount(a.equity)),
-    total('Buying power', amount(a.buying_power)),
-    total('Held for open orders', amount(a.reserved)),
-    total('Unrealized profit', signed(a.unrealized), trend(a.unrealized)),
-    total('Realized profit', signed(a.realized), trend(a.realized)),
-    total('Fees paid', amount(a.fees)),
-  );
-  $('halted').hidden = !a.halted;
-  $('halted').textContent = a.halted ? `Trading is halted: ${a.halted}` : '';
-  $('halt').textContent = a.halted ? 'Resume trading' : 'Halt trading';
-  $('halt').dataset.halted = a.halted ? 'yes' : '';
-  table('positions', ['Symbol', '#Shares', '#Average cost', '#Market value', '#Unrealized', '#Realized'],
-    a.positions.map((p) => el('tr', '',
-      el('td', '', p.symbol), el('td', 'n', shares(p.qty)), el('td', 'n', p.avg_cost ? amount(p.avg_cost) : '–'),
-      el('td', 'n', amount(p.market_value)), el('td', 'n ' + trend(p.unrealized), signed(p.unrealized)),
-      el('td', 'n ' + trend(p.realized), signed(p.realized)))),
-    'No positions yet. Your first filled buy order will show up here.');
-}
-
-const isWaiting = (order) => isOpen(order) && order.stop_price && !order.triggered;
-function priceOf(order) {
-  const limit = order.limit_price ? amount(order.limit_price) : 'Market';
-  return order.stop_price ? `${limit}, stop ${amount(order.stop_price)}` : limit;
-}
-
-function showOrders(orders) {
-  // Rebuilding the table would drop keyboard focus, so only do it when something changed.
-  const now = JSON.stringify(orders);
-  if (showOrders.shown === now) return;
-  showOrders.shown = now;
-  table('orders', ['Order', 'Side', 'Symbol', '#Filled', '#Price', '#Average price', 'Status', '', ''],
-    orders.map((o) => el('tr', '',
-      el('td', '', button('#' + o.id, 'small', () => showDetails(o.id))),
-      el('td', o.side, o.side === 'buy' ? 'Buy' : 'Sell'), el('td', '', o.symbol),
-      el('td', 'n', `${shares(o.filled)} of ${shares(o.qty)}`), el('td', 'n', priceOf(o)),
-      el('td', 'n', o.avg_price ? amount(o.avg_price) : '–'), el('td', '', isWaiting(o) ? 'Waiting for stop' : STATUS[o.status]),
-      el('td', 'reason', o.reason || ''),
-      el('td', 'n', isOpen(o) ? button('Cancel', 'small', () => act(() => api('POST', `/orders/${o.id}/cancel`))) : ''))),
-    'No orders to show.');
-}
-
-function describe({ event: e }) {
-  const at = (pricing) => {
-    if (pricing === 'market') return 'at the market price';
-    if (pricing.limit) return `at ${pricing.limit} or better`;
-    const { stop, limit } = pricing.stop;
-    return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
-  };
-  switch (e.type) {
-    case 'order_accepted': return `Accepted: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}`;
-    case 'order_rejected': return `Rejected: ${e.reason}`;
-    case 'order_amended': return `Changed to ${shares(e.qty)} shares ${at(e.pricing)}`;
-    case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
-    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, fee ${e.fee}`;
-    case 'order_canceled': return `Canceled: ${e.reason}`;
-    case 'order_expired': return `Expired: ${e.reason}`;
-  }
-}
-
-async function showDetails(id) {
-  const order = await api('GET', '/orders/' + id);
-  $('details-title').textContent = `Order #${id}: ${order.side} ${order.symbol}`;
-  $('history').replaceChildren(...order.history.map((h) =>
-    el('li', '', describe(h), el('span', 'quiet', '  ' + new Date(h.at).toLocaleTimeString()))));
-  $('details-message').textContent = '';
-  const amend = $('amend');
-  amend.hidden = !isOpen(order);
-  amend.qty.value = order.qty;
-  // Only prices that can still be changed are shown.
-  for (const [name, usable] of [['limit_price', order.limit_price], ['stop_price', isWaiting(order)]]) {
-    amend[name].value = order[name] || '';
-    amend[name].disabled = !usable;
-    amend[name].parentElement.hidden = !usable;
-  }
-  amend.onsubmit = async (event) => {
-    event.preventDefault();
-    try {
-      await api('PATCH', '/orders/' + id, {
-        qty: Number(amend.qty.value),
-        ...prices(amend),
-      });
-      await Promise.all([showDetails(id), refresh()]);
-    } catch (error) {
-      $('details-message').textContent = error.message;
-    }
-  };
-  if (!$('details').open) $('details').showModal();
-}
-
-function say(text, className = '') {
-  $('message').className = 'wide ' + className;
-  $('message').textContent = text;
-}
-
-async function act(action) {
-  try {
-    await action();
-  } catch (error) {
-    say(error.message, 'down');
-  }
-  await refresh();
-}
-
-// The price fields that apply to this kind of order.
-function prices(form) {
-  const used = ['limit_price', 'stop_price'].filter((name) => !form[name].disabled);
-  return Object.fromEntries(used.map((name) => [name, form[name].value]));
-}
-
-function updateTicket() {
-  const selling = ticket.side.value === 'sell';
-  const stopOnly = [...ticket.type.options].find((option) => option.value === 'stop');
-  stopOnly.disabled = !selling;
-  if (!selling && ticket.type.value === 'stop') ticket.type.value = 'stop_limit';
-  const type = ticket.type.value;
-  const stops = type.startsWith('stop');
-  ticket.limit_price.disabled = type === 'market' || type === 'stop';
-  ticket.stop_price.disabled = !stops;
-  for (const name of ['limit_price', 'stop_price']) ticket[name].parentElement.hidden = ticket[name].disabled;
-  for (const option of ticket.time_in_force.options) {
-    const waits = ['day', 'gtc'].includes(option.value);
-    option.disabled = type === 'market' ? waits : stops && !waits;
-  }
-  if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = stops ? 'gtc' : 'ioc';
-  $('hint').hidden = !stops;
-  $('hint').textContent = selling
-    ? 'Sells once the bid falls to the stop price. Use it to limit a loss.'
-    : 'Buys once the ask rises to the stop price, and never above the limit.';
-  const submit = ticket.querySelector('.submit');
-  submit.textContent = selling ? 'Sell' : 'Buy';
-  submit.classList.toggle('selling', selling);
-}
-
-ticket.oninput = updateTicket;
-ticket.onsubmit = async (event) => {
-  event.preventDefault();
-  const submit = ticket.querySelector('.submit');
-  submit.disabled = true;
-  try {
-    const order = await api('POST', '/orders', {
-      account, client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
-      type: ticket.type.value, qty: Number(ticket.qty.value), time_in_force: ticket.time_in_force.value,
-      ...prices(ticket),
-    });
-    const failed = order.status === 'rejected';
-    const status = isWaiting(order) ? `waiting for ${order.stop_price}` : STATUS[order.status].toLowerCase();
-    say(`Order #${order.id}: ${status}${order.reason ? ', ' + order.reason : ''}`, failed ? 'down' : '');
-    clientOrderId = crypto.randomUUID();
-  } catch (error) {
-    // After a lost connection the id stays the same, so trying again cannot place it twice.
-    if (!(error instanceof TypeError)) clientOrderId = crypto.randomUUID();
-    say(error.message, 'down');
-  }
-  submit.disabled = false;
-  await refresh();
-};
-$('accounts').onchange = (event) => { account = Number(event.target.value); refresh(); };
-$('filter').onchange = refresh;
-$('close-details').onclick = () => $('details').close();
-$('close-session').onclick = () => {
-  if (confirm('Close the session? This expires every open day order, on all accounts.')) act(() => api('POST', '/session/close'));
-};
-$('halt').onclick = () => act(() => $('halt').dataset.halted
-  ? api('POST', `/accounts/${account}/resume`)
-  : api('POST', `/accounts/${account}/halt`, {}));
-
-function showBot(bot) {
-  const status = !bot.running ? 'Stopped.'
-    : bot.prices_needed ? `Watching prices. It can trade in ${bot.prices_needed} seconds.`
-    : 'Running, and looking for trends.';
-  $('bot').textContent = bot.running ? 'Stop bot' : 'Start bot';
-  $('bot').dataset.running = bot.running ? 'yes' : '';
-  $('bot-status').textContent = status;
-  $('bot-account').hidden = !bot.running || bot.account === account;
-  $('bot-account').onclick = () => { account = bot.account; $('accounts').value = account; refresh(); };
-}
-$('bot').onclick = () => act(async () => {
-  await api('POST', $('bot').dataset.running ? '/bot/stop' : '/bot/start');
-  await loadAccounts();
-});
-
-async function loadAccounts() {
-  const accounts = await api('GET', '/accounts');
-  account ??= accounts[0].id;
-  $('accounts').replaceChildren(...accounts.map((a) => new Option(a.name, a.id, false, a.id === account)));
-}
-
-async function refresh() {
-  const wanted = account;
-  try {
-    const [quotes, bot, summary, orders] = await Promise.all([
-      api('GET', '/quotes'), api('GET', '/bot'), api('GET', '/accounts/' + wanted),
-      api('GET', `/orders?account=${wanted}&open=${$('filter').value}`),
-    ]);
-    const symbol = ticket.symbol.value || quotes[0].symbol;
-    const chart = await api('GET', `/chart?account=${wanted}&symbol=${symbol}`);
-    if (wanted !== account || (ticket.symbol.value || symbol) !== symbol) return;
-    showQuotes(quotes);
-    showBot(bot);
-    showChart(chart);
-    showAccount(summary);
-    showOrders(orders);
-    document.title = 'Urdu';
-  } catch {
-    document.title = 'Urdu (not connected)';
-    $('halted').hidden = false;
-    $('halted').textContent = 'Not connected to the server. Trying again.';
-  }
-}
-
-async function start() {
-  await loadAccounts();
-  updateTicket();
-  await refresh();
-  setInterval(refresh, 1000);
-}
-start();
-</script>
+<script src="/app.js"></script>
 </body>
 </html>

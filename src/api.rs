@@ -43,6 +43,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
     Router::new()
         .route("/", get(|| async { Html(include_str!("../static/index.html")) }))
         .route("/chart.js", get(|| async { script(include_str!("../static/chart.js")) }))
+        .route("/app.js", get(|| async { script(include_str!("../static/app.js")) }))
         .route("/health", get(health))
         .route("/api/market", get(whole_market))
         .route("/api/market/shock", post(shock_market))
