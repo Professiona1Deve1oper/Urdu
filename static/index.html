@@ -282,6 +282,16 @@
     </section>
   </div>
 </main>
+<dialog id="new-account" aria-labelledby="new-account-title">
+  <h2 id="new-account-title">New account</h2>
+  <form id="open-account">
+    <label>Name<input name="name" maxlength="50" required></label>
+    <label>Starting money<input name="deposit" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 10000.00" value="100000" required></label>
+    <label class="wide">Rules<select name="short_selling"><option value="true">Can sell short, using margin</option><option value="false">Can only sell what it owns</option></select></label>
+    <p id="new-account-message" class="down wide" role="status"></p>
+    <div class="buttons wide"><button type="button" id="cancel-account">Cancel</button><button>Open account</button></div>
+  </form>
+</dialog>
 <dialog id="details" aria-labelledby="details-title">
   <h2 id="details-title"></h2>
   <p id="quality" class="quiet"></p>

@@ -577,7 +577,32 @@ ticket.onsubmit = async (event) => {
   submit.disabled = false;
   await refresh();
 };
-$('accounts').onchange = (event) => { account = Number(event.target.value); refresh(); };
+$('accounts').onchange = (event) => {
+  if (event.target.value === 'new') {
+    event.target.value = account;
+    $('new-account-message').textContent = '';
+    return $('new-account').showModal();
+  }
+  account = Number(event.target.value);
+  refresh();
+};
+$('cancel-account').onclick = () => $('new-account').close();
+$('open-account').onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  try {
+    const opened = await api('POST', '/accounts', {
+      name: form.name.value.trim(), deposit: form.deposit.value, limits: { short_selling: form.short_selling.value === 'true' },
+    });
+    account = opened.id;
+    form.reset();
+    $('new-account').close();
+    await loadAccounts();
+    await refresh();
+  } catch (error) {
+    $('new-account-message').textContent = error.message;
+  }
+};
 $('filter').onchange = refresh;
 $('close-details').onclick = () => $('details').close();
 const endDays = (days, question) => () => {
@@ -607,7 +632,7 @@ $('bot').onclick = () => act(async () => {
 async function loadAccounts() {
   const accounts = await api('GET', '/accounts');
   account ??= accounts[0].id;
-  $('accounts').replaceChildren(...accounts.map((a) => new Option(a.name, a.id, false, a.id === account)));
+  $('accounts').replaceChildren(...accounts.map((a) => new Option(a.name, a.id, false, a.id === account)), new Option('New account…', 'new'));
 }
 
 // ---- Repos and risk ----

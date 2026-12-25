@@ -128,7 +128,8 @@ shares you sold short earns nothing.
 
 **Accounts.** Profit uses average cost. Fees are 0.05% for stocks and company bonds, 0.65 for an
 option contract, 1.50 for a future and 0.03 for a currency lot. Government bonds are free to trade.
-An account can be opened with `"limits": {"short_selling": false}` so it can only sell what it owns.
+To start again without losing your history, choose **New account** in the list of accounts. An account
+can be opened so it can only sell what it owns, which is `"limits": {"short_selling": false}` in the API.
 
 **Trading bot.** An optional bot with its own account, started from the trading screen. It trades
 stocks only, and compares the average price of the last 20 seconds with that of the last 60. When
