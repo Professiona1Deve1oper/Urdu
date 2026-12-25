@@ -145,6 +145,7 @@ function showProducts() {
   const kind = $('products').dataset.value;
   $('chain').hidden = kind !== 'option' && kind !== 'strategy';
   $('market').hidden = kind === 'strategy';
+  $('smile-box').hidden = kind !== 'option';
   $('strategy').hidden = kind !== 'strategy';
   if (kind === 'strategy') return showStrategy();
   if (kind === 'option') return showChain();
@@ -187,6 +188,12 @@ function showChain() {
   const headings = ['A day costs', 'Delta', 'Volatility', 'Bid', 'Ask', 'Strike', 'Bid', 'Ask', 'Delta', 'Volatility', 'A day costs'];
   show('market', el('table', '', el('thead', '', el('tr', '', wide('Calls', 5), el('th', ''), wide('Puts', 5)),
     el('tr', '', ...headings.map((h) => el('th', h === 'Strike' ? 'group' : 'n', h)))), el('tbody', '', ...rows)));
+  const points = list.filter((i) => i.product.kind === 'call')
+    .map((i) => ({ x: Number(i.product.strike), y: i.volatility, text: i.volatility.toFixed(1) + '%' })).sort((a, b) => a.x - b.x);
+  lineChart($('smile'), {
+    label: 'Volatility by strike price', points, dots: true, xText: (x) => `strike ${x.toFixed(2)}`, yText: (y) => y.toFixed(1) + '%',
+    xTicks: () => points.map((p) => ({ x: p.x, text: p.x.toFixed(0) })),
+  });
 }
 
 // ---- Strategies ----
