@@ -152,4 +152,6 @@ From easy to hard:
    below the price and sell a call above it.
 3. Add a stress test to `STRESSES` in `src/scenario.rs`.
 4. Add a limit on how much an account may lose in a day, after which trading halts.
-5. Write a better trading bot in `src/bot.rs`. The one that is there loses money.
+5. Write a better trading bot in `src/bot.rs`. The one that is there loses money. After a change, run
+   `cargo run --release --example try_bot`, which tests it on 40 simulated markets that are the same
+   every time. Prices are random, so losing less is already a success.

@@ -135,8 +135,12 @@ the short average rises above the long one it buys about 5,000.00 of shares, and
 below, it sells. A stop order 1% below cost protects each position. The bot passes the same risk
 checks as you do, and halting its account stops it. It is there to show how a strategy uses the
 system, not to make money: simulated prices move at random, so there are no real trends to find, and
-every trade costs fees. In 40 simulated runs of 4 hours it lost money every time, about 5.9% on
-average, mostly to fees.
+every trade costs fees. In 40 simulated markets of 4 hours it never made money, and lost about 6% on
+average, mostly to fees. To run that test yourself, which takes about a minute:
+
+```bash
+cargo run --release --example try_bot
+```
 
 ## API
 
