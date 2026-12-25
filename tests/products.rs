@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use urdu::{
     domain::*,
     market::{self, View},
-    scenario,
+    scenario, strategy,
 };
 
 use OptionKind::{Call, Put};
@@ -341,6 +341,57 @@ fn shares_cover_a_call_that_was_sold() {
     // The 50 shares that are left cannot cover a third call.
     desk.trade(&symbol, Sell, 1);
     assert!(desk.summary().margin > money("1900"));
+}
+
+#[test]
+fn a_strategy_trades_completely_or_not_at_all() {
+    let mut desk = desk();
+    desk.engine = Engine::default();
+    desk.engine.start(date("2027-01-04")).unwrap();
+    desk.account = desk.engine.open_account("Small", money("600"), Limits::default()).unwrap();
+    desk.stock();
+    let sold = desk.option(Call, "100.00", "3.00", "3.10");
+    let bought = desk.option(Call, "105.00", "1.00", "1.10");
+    // Far too little money to sell the call on its own.
+    desk.refused(&sold, Sell, 1, "not enough funds");
+    let spread = |qty: i64| [(sold.clone(), -qty), (bought.clone(), qty)];
+    let orders = desk.engine.orders(desk.account).len();
+    let result = desk.engine.place_together(desk.account, "big", &spread(3));
+    assert!(matches!(result, Err(Error::Rejected(Rejection::Funds { .. }))), "{result:?}");
+    let result = desk.engine.place_together(desk.account, "huge", &spread(1_001));
+    assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
+    assert_eq!(desk.engine.orders(desk.account).len(), orders);
+
+    let ids = desk.engine.place_together(desk.account, "ok", &spread(1)).unwrap();
+    assert_eq!(desk.engine.place_together(desk.account, "ok", &spread(1)).unwrap(), ids);
+    assert!(desk.engine.place_together(desk.account, "ok", &spread(2)).is_err());
+    let summary = desk.summary();
+    assert_eq!(summary.account.position_qty(&sold), -1);
+    assert_eq!(summary.buying_power, money("600") + money("190") - money("500"));
+}
+
+#[test]
+fn a_payoff_shows_the_limits_and_break_evens() {
+    let desk = full_market("1000000");
+    let option = |name: &str| format!("NOVA-15JAN27-{name}");
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} is not {b}");
+    let spread = [(option("185C"), 1), (option("195C"), -1)];
+    let payoff = strategy::preview(&desk.engine, &spread).unwrap();
+    let cost = payoff.cost.cents() as f64 / 100.0;
+    near(payoff.worst.unwrap(), -cost);
+    near(payoff.best.unwrap(), 1_000.0 - cost);
+    assert_eq!(payoff.break_evens.len(), 1);
+    near(payoff.break_evens[0], 185.0 + cost / 100.0);
+    assert!((20.0..60.0).contains(&payoff.chance_of_profit.unwrap()));
+
+    let straddle = [(option("185C"), 1), (option("185P"), 1)];
+    let payoff = strategy::preview(&desk.engine, &straddle).unwrap();
+    assert_eq!((payoff.best, payoff.break_evens.len()), (None, 2));
+    let naked = strategy::preview(&desk.engine, &[(option("185C"), -1)]).unwrap();
+    assert_eq!(naked.worst, None);
+    let mixed = [("NOVA".to_owned(), 1), ("HELX".to_owned(), 1)];
+    assert!(strategy::preview(&desk.engine, &mixed).is_err());
+    assert!(strategy::held(&desk.engine, desk.account, "NOVA").is_err());
 }
 
 // ---- Bonds ----

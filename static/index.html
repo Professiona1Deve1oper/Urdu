@@ -81,6 +81,9 @@
   .chart .hair { stroke: var(--quiet); }
   .chart .reference { stroke: var(--quiet); stroke-width: 1.5; stroke-dasharray: 6 4; }
   .chart .series { fill: none; stroke: var(--line-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .second { fill: none; stroke: var(--quiet); stroke-width: 2; stroke-linejoin: round; }
+  .swatch { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--quiet); vertical-align: 4px; margin-right: 5px; }
+  .swatch.main { border-color: var(--line-1); }
   .chart .dot { fill: var(--line-1); stroke: var(--panel); stroke-width: 2; }
   .chart .mark { stroke: var(--panel); stroke-width: 2; paint-order: stroke; }
   .up-mark { fill: var(--mark-buy); }
@@ -185,6 +188,21 @@
           <span class="quiet" id="spot"></span>
         </div>
         <div class="scroll" id="market"></div>
+        <div id="strategy" hidden>
+          <div class="chain">
+            <select id="template" aria-label="Strategy"></select>
+            <label id="contracts-label" class="quiet" style="display:flex;align-items:center;gap:6px">Contracts <input id="contracts" type="number" min="1" step="1" value="1" style="width:80px"></label>
+            <button id="trade-strategy">Trade all parts</button>
+            <span id="strategy-message" role="status"></span>
+          </div>
+          <p class="note-line quiet" id="strategy-note"></p>
+          <div id="strategy-legs" class="scroll"></div>
+          <div id="strategy-totals"></div>
+          <div class="pad">
+            <span class="key"><span><i class="swatch main"></i>Profit at expiry</span><span><i class="swatch"></i>Profit today</span></span>
+            <div id="payoff"></div>
+          </div>
+        </div>
       </div>
     </section>
     <div class="charts">

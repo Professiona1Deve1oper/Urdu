@@ -28,11 +28,13 @@ function ticks(low, high, step) {
  *   points: [{ x, y, text }],     sorted by x; text is the exact value to show
  *   marks:  [{ x, y, up, text }], trades: a triangle pointing up or down
  *   lines:  [{ y, text }],        dashed reference lines
+ *   second: [{ x, y }],           a quieter line to compare with
+ *   endText,                      the label at the end of the line, if not its last value
  *   xTicks: [{ x, text }], xText: (x) => text, yText: (y) => text, dots: boolean
  * })
  * Calling it again on the same target redraws it and keeps the crosshair where it was.
  */
-function lineChart(target, { label, points, marks = [], lines = [], xTicks, xText, yText, dots = false }) {
+function lineChart(target, { label, points, marks = [], lines = [], second = [], endText, xTicks, xText, yText, dots = false }) {
   const state = (target.chartState ??= { focus: null });
   const width = Math.max(target.clientWidth, 260);
   const height = 250;
@@ -43,7 +45,7 @@ function lineChart(target, { label, points, marks = [], lines = [], xTicks, xTex
   }
   const first = points[0].x;
   const last = points.at(-1).x;
-  const values = [...points, ...marks, ...lines].map((p) => p.y);
+  const values = [...points, ...marks, ...lines, ...second].map((p) => p.y);
   let low = Math.min(...values);
   let high = Math.max(...values);
   const room = (high - low) * 0.08 || Math.abs(high) * 0.001 || 1;
@@ -70,7 +72,9 @@ function lineChart(target, { label, points, marks = [], lines = [], xTicks, xTex
     labelled = y(line.y);
     svg.append(draw('text', { class: 'halo', x: edge.left + 6, y: y(line.y) - 5 }, line.text));
   }
-  svg.append(draw('polyline', { class: 'series', points: points.map((p) => `${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`).join(' ') }));
+  const path = (list) => list.map((p) => `${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`).join(' ');
+  if (second.length) svg.append(draw('polyline', { class: 'second', points: path(second) }));
+  svg.append(draw('polyline', { class: 'series', points: path(points) }));
   if (dots) for (const p of points) svg.append(draw('circle', { class: 'dot', cx: x(p.x), cy: y(p.y), r: 4 }));
   for (const mark of marks) {
     const [cx, cy, d] = [x(mark.x), y(mark.y), mark.up ? 1 : -1];
@@ -79,7 +83,7 @@ function lineChart(target, { label, points, marks = [], lines = [], xTicks, xTex
   const end = points.at(-1);
   svg.append(
     draw('circle', { class: 'dot', cx: x(end.x), cy: y(end.y), r: 4 }),
-    draw('text', { class: 'end', x: x(end.x) + 9, y: y(end.y) + 4 }, end.text),
+    draw('text', { class: 'end', x: x(end.x) + 9, y: y(end.y) + 4 }, endText ?? end.text),
   );
 
   const crosshair = draw('g', { visibility: 'hidden' });

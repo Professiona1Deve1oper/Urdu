@@ -170,7 +170,34 @@ impl View {
         view
     }
 
-    fn spot(&self, symbol: &str) -> f64 {
+    /// The same market with one price and the date changed.
+    pub fn at(&self, symbol: &str, spot: f64, date: Date) -> View {
+        let mut view = self.clone();
+        view.spots.insert(symbol.to_owned(), spot);
+        view.date = date;
+        view
+    }
+
+    /// How likely a stock is to end up at a price that passes the test, if it moves as much as its
+    /// options are priced for. It is a fraction, so 0.5 is a coin toss.
+    pub fn chance(&self, symbol: &str, date: Date, test: impl Fn(f64) -> bool) -> f64 {
+        let years = self.date.years_until(date).max(0.0);
+        let spot = self.spot(symbol) - dividends_between(symbol, self.date, date);
+        let volatility = volatility(symbol, spot, spot);
+        let growth = pricing::rate_at(&self.curve, years) / 100.0 - volatility * volatility / 2.0;
+        let (mut passed, mut all) = (0.0, 0.0);
+        for step in -500..=500 {
+            let draw = f64::from(step) / 100.0;
+            let weight = (-draw * draw / 2.0).exp();
+            all += weight;
+            if test(spot * (growth * years + volatility * years.sqrt() * draw).exp()) {
+                passed += weight;
+            }
+        }
+        passed / all
+    }
+
+    pub fn spot(&self, symbol: &str) -> f64 {
         self.spots.get(symbol).copied().unwrap_or(0.0)
     }
 
@@ -408,19 +435,13 @@ fn future(
     list(engine, future, price)
 }
 
-/// Lists 7 strikes around the stock price, once for each expiry.
+/// Lists 7 strikes around the stock price. As the price moves, new ones join the old ones.
 fn list_options(
     engine: &mut Engine,
     underlying: &str,
     step: i64,
     expiry: Date,
 ) -> Result<(), Error> {
-    let exists = engine.market().any(|(instrument, _)| {
-        instrument.underlying() == Some(underlying) && instrument.expiry() == Some(expiry)
-    });
-    if exists {
-        return Ok(());
-    }
     let spot = View::of(engine).spot(underlying);
     let middle = (spot / step as f64).round() as i64;
     for strike in (middle - 3..=middle + 3).map(|n| n * step).filter(|&strike| strike > 0) {

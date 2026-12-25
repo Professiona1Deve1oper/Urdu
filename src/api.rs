@@ -28,6 +28,7 @@ use crate::{
     performance::{self, Performance},
     pricing::Greeks,
     scenario::{self, RiskReport},
+    strategy::{self, Payoff},
 };
 
 const DEFAULT_PAGE: usize = 50;
@@ -62,6 +63,9 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/risk", get(risk))
         .route("/api/accounts/{id}/performance", get(performance))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
+        .route("/api/accounts/{id}/payoff", get(held_payoff))
+        .route("/api/strategies", post(place_strategy))
+        .route("/api/strategies/preview", post(preview_strategy))
         .route("/api/repos", get(repos).post(open_repo))
         .route("/api/orders", get(orders).post(place))
         .route("/api/orders/{id}", get(order).patch(amend))
@@ -644,6 +648,74 @@ async fn stop_bot(State(app): State<App>) -> ApiResult<Json<BotView>> {
         Ok(())
     })
     .await
+}
+
+// ---- Strategies ----
+
+/// One part of a strategy. The quantity is negative to sell.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Leg {
+    symbol: String,
+    qty: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preview {
+    legs: Vec<Leg>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceStrategy {
+    account: AccountId,
+    client_order_id: String,
+    legs: Vec<Leg>,
+}
+
+#[derive(Deserialize)]
+struct Underlying {
+    underlying: String,
+}
+
+fn pairs(legs: Vec<Leg>) -> Vec<(String, i64)> {
+    legs.into_iter().map(|leg| (leg.symbol, leg.qty)).collect()
+}
+
+async fn preview_strategy(
+    State(desk): State<Desk>,
+    body: Body<Preview>,
+) -> ApiResult<Json<Payoff>> {
+    let legs = pairs(body?.0.legs);
+    if legs.len() > 10 {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "choose at most 10 parts"));
+    }
+    Ok(Json(desk.call(move |engine| strategy::preview(engine, &legs)).await??))
+}
+
+async fn held_payoff(
+    State(desk): State<Desk>,
+    id: Id,
+    filter: Result<Query<Underlying>, QueryRejection>,
+) -> ApiResult<Json<Payoff>> {
+    let (Path(id), Query(Underlying { underlying })) = (id?, filter?);
+    Ok(Json(desk.call(move |engine| strategy::held(engine, id, &underlying)).await??))
+}
+
+async fn place_strategy(
+    State(desk): State<Desk>,
+    body: Body<PlaceStrategy>,
+) -> ApiResult<Response> {
+    let Json(PlaceStrategy { account, client_order_id, legs }) = body?;
+    let legs = pairs(legs);
+    let orders = desk
+        .call(move |engine| {
+            let ids = engine.place_together(account, &client_order_id, &legs)?;
+            ids.into_iter().map(|id| OrderView::find(engine, id)).collect::<Result<Vec<_>, _>>()
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(orders)).into_response())
 }
 
 // ---- Repos ----

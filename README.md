@@ -41,6 +41,11 @@ The share price drops by the same amount. If you sold the share short, you owe t
 Black-Scholes model. The option chain shows how each price reacts: delta is the change when the stock
 gains 1.00, and "a day costs" is what one contract loses as a day passes.
 
+**Strategies.** The strategies tab combines a stock and its options into ten classics, such as a covered
+call or an iron condor. It charts the profit at every price, today and at expiry, with the most you can
+gain or lose and the prices where you break even. All parts trade together or not at all. It can also
+chart what you already hold.
+
 **Bonds.** They pay half their yearly interest every 6 months and 100% of face value at the end.
 Company bonds pay more than government bonds, for the risk of lending to a company. DV01 is how many
 dollars one bond loses when rates rise by 0.01%.
@@ -140,6 +145,9 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/performance` | The value at the end of each day, with the best and worst days |
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
+| `POST /api/strategies` | Trade several parts together: `{"account": 1, "client_order_id": "s1", "legs": [{"symbol": "NOVA", "qty": 100}, ...]}`, with negative quantities to sell |
+| `POST /api/strategies/preview` | Profit at every price for a list of `legs` |
+| `GET /api/accounts/{id}/payoff?underlying=NOVA` | The same for what the account holds |
 | `GET /api/repos?account=1`, `POST /api/repos` | List or agree repos |
 | `GET /api/market` | The date, the yield curve and every product with its prices |
 | `POST /api/market/shock` | Really move the market, with the same body as a scenario |

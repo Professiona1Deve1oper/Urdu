@@ -6,6 +6,7 @@
 //! * [`pricing`] holds the models for options, bonds and the yield curve.
 //! * [`market`] is the simulated market, and [`scenario`] asks what would happen if it moved.
 //! * [`performance`] looks back at how an account has done.
+//! * [`strategy`] shows what options and shares earn together.
 //! * [`bot`] is an optional trading bot with an account of its own.
 //! * [`api`] is the HTTP interface.
 
@@ -18,3 +19,4 @@ pub mod market;
 pub mod performance;
 pub mod pricing;
 pub mod scenario;
+pub mod strategy;

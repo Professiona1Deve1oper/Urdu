@@ -20,6 +20,8 @@ const MAX_DEPOSIT: Money = Money::from_cents(100_000_000_000);
 const MAX_ORDER_QTY: Qty = 1_000_000;
 const MAX_POSITION: Qty = 1_000_000;
 const MAX_MULTIPLIER: Qty = 1_000;
+/// The most parts that can be traded together.
+const MAX_LEGS: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum Error {
@@ -209,6 +211,41 @@ impl Engine {
 
     /// Places an order. The flag is false when this request had already been placed before.
     pub fn place(&mut self, request: OrderRequest) -> Result<(OrderId, bool), Error> {
+        if let Some(existing) = self.placed_before(&request)? {
+            return Ok((existing, false));
+        }
+        self.validate(&request)?;
+
+        let id = self.next_order_id();
+        let order = Order::new(id, request.clone());
+        match self.check(&order, request.qty, request.pricing) {
+            // Rejected orders are kept too: a record of what was refused, and why.
+            Err(rejection) => {
+                let reason = rejection.to_string();
+                self.record(Event::OrderRejected { order: id, request, reason });
+            }
+            Ok(()) => {
+                self.record(Event::OrderAccepted { order: id, request });
+                let order = &self.orders[&id];
+                let price = self.quotes[&order.request.symbol].price_for(order.request.side);
+                self.trail(id, price);
+                self.trade(id);
+            }
+        }
+        Ok((id, true))
+    }
+
+    /// Finds the order that a repeated request already created.
+    fn placed_before(&self, request: &OrderRequest) -> Result<Option<OrderId>, Error> {
+        let key = (request.account, request.client_order_id.clone());
+        match self.by_client_id.get(&key) {
+            Some(id) if self.orders[id].request == *request => Ok(Some(*id)),
+            Some(_) => conflict("this client_order_id was already used for a different order"),
+            None => Ok(None),
+        }
+    }
+
+    fn validate(&self, request: &OrderRequest) -> Result<(), Error> {
         let id = &request.client_order_id;
         if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_graphic()) {
             return invalid("client_order_id must be 1 to 64 letters, digits or symbols");
@@ -241,33 +278,80 @@ impl Engine {
             validate_pricing(instrument, request.side.opposite(), Pricing::Exit(exit))?;
             validate_entry(request.side, entry, exit)?;
         }
+        Ok(())
+    }
 
-        let key = (request.account, request.client_order_id.clone());
-        if let Some(&existing) = self.by_client_id.get(&key) {
-            return if self.orders[&existing].request == request {
-                Ok((existing, false))
-            } else {
-                conflict("this client_order_id was already used for a different order")
-            };
+    /// Buys and sells several instruments at the market price, either all of them or none.
+    /// Together they can need far less money than one by one.
+    pub fn place_together(
+        &mut self,
+        account: AccountId,
+        client_order_id: &str,
+        legs: &[(String, i64)],
+    ) -> Result<Vec<OrderId>, Error> {
+        if !(1..=MAX_LEGS).contains(&legs.len()) {
+            return invalid(format!("choose 1 to {MAX_LEGS} parts"));
+        }
+        let symbols: BTreeSet<&String> = legs.iter().map(|(symbol, _)| symbol).collect();
+        if symbols.len() != legs.len() {
+            return invalid("each part has to be a different instrument");
+        }
+        let requests: Vec<OrderRequest> = (1..)
+            .zip(legs)
+            .map(|(number, (symbol, qty))| OrderRequest {
+                account,
+                client_order_id: format!("{client_order_id}-{number}"),
+                symbol: symbol.clone(),
+                side: if *qty > 0 { Side::Buy } else { Side::Sell },
+                pricing: Pricing::Market,
+                qty: qty.unsigned_abs(),
+                time_in_force: TimeInForce::Fok,
+                exit: None,
+                parent: None,
+            })
+            .collect();
+        let mut placed = Vec::new();
+        for request in &requests {
+            placed.extend(self.placed_before(request)?);
+        }
+        if placed.len() == requests.len() {
+            return Ok(placed);
+        }
+        if !placed.is_empty() {
+            return conflict("this client_order_id was already used for a different order");
         }
 
-        let id = self.next_order_id();
-        let order = Order::new(id, request.clone());
-        match self.check(&order, request.qty, request.pricing) {
-            // Rejected orders are kept too: a record of what was refused, and why.
-            Err(rejection) => {
-                let reason = rejection.to_string();
-                self.record(Event::OrderRejected { order: id, request, reason });
+        let mut after = self.account(account)?.clone();
+        for request in &requests {
+            self.validate(request)?;
+            let OrderRequest { symbol, side, qty, .. } = request;
+            let (side, qty) = (*side, *qty);
+            let (instrument, quote) = (&self.instruments[symbol], &self.quotes[symbol]);
+            if qty > quote.size_for(side) {
+                let offered = quote.size_for(side);
+                return conflict(format!("only {offered} of {symbol} are on offer right now"));
             }
-            Ok(()) => {
-                self.record(Event::OrderAccepted { order: id, request });
-                let order = &self.orders[&id];
-                let price = self.quotes[&order.request.symbol].price_for(order.request.side);
-                self.trail(id, price);
-                self.trade(id);
-            }
+            let price = quote.price_for(side);
+            let position = after.positions.entry(symbol.clone()).or_default();
+            after.cash += position.trade(instrument, side, qty, price);
+            after.cash -= instrument.fee.total(instrument.value(price, qty as i64), qty);
+            after.cash -= instrument.accrued(self.date).times(qty as i64 * side.sign());
         }
-        Ok((id, true))
+        let funds = self.funds(&self.accounts[&account], None, None);
+        let funds_after = self.funds(&after, None, None);
+        for request in &requests {
+            let order = Order::new(self.next_order_id(), request.clone());
+            let standing = Standing { funds, funds_after, ..self.standing(&order) };
+            risk::check(&standing, &order, request.qty, request.pricing)?;
+        }
+
+        for request in requests {
+            let order = self.next_order_id();
+            placed.push(order);
+            self.record(Event::OrderAccepted { order, request });
+            self.trade(order);
+        }
+        Ok(placed)
     }
 
     pub fn cancel(&mut self, id: OrderId) -> Result<(), Error> {
@@ -319,23 +403,30 @@ impl Engine {
     }
 
     fn check(&self, order: &Order, qty: Qty, pricing: Pricing) -> Result<(), Rejection> {
-        let OrderRequest { account, symbol, .. } = &order.request;
-        let account = &self.accounts[account];
-        let (instrument, quote) = (&self.instruments[symbol], &self.quotes[symbol]);
+        let standing = self.standing(order);
+        let Standing { account, instrument, quote, .. } = standing;
         // The size limits come first, so that these amounts cannot overflow.
         let checked_qty = qty.min(account.limits.max_order_qty.saturating_add(order.filled));
         let pending = order.pending(instrument, quote, checked_qty, pricing);
-        let standing = Standing {
+        let funds_after = self.funds(account, Some(order.id), Some((&instrument.symbol, pending)));
+        risk::check(&Standing { funds_after, ..standing }, order, qty, pricing)
+    }
+
+    /// Where the account stands without this order.
+    fn standing(&self, order: &Order) -> Standing<'_> {
+        let OrderRequest { account, symbol, .. } = &order.request;
+        let account = &self.accounts[account];
+        let funds = self.funds(account, Some(order.id), None);
+        Standing {
             account,
-            instrument,
-            quote,
+            instrument: &self.instruments[symbol],
+            quote: &self.quotes[symbol],
             buying: self.open_qty(account.id, symbol, Side::Buy, Some(order.id)),
             selling: self.open_qty(account.id, symbol, Side::Sell, Some(order.id)),
             pledged: self.pledged(account.id, symbol),
-            funds: self.funds(account, Some(order.id), None),
-            funds_after: self.funds(account, Some(order.id), Some((symbol, pending))),
-        };
-        risk::check(&standing, order, qty, pricing)
+            funds,
+            funds_after: funds,
+        }
     }
 
     /// Trades an open order against the current quote, then deals with what is left.

@@ -143,7 +143,10 @@ function keepChoice(select, list) {
 
 function showProducts() {
   const kind = $('products').dataset.value;
-  $('chain').hidden = kind !== 'option';
+  $('chain').hidden = kind !== 'option' && kind !== 'strategy';
+  $('market').hidden = kind === 'strategy';
+  $('strategy').hidden = kind !== 'strategy';
+  if (kind === 'strategy') return showStrategy();
   if (kind === 'option') return showChain();
   const group = (i) => (kind === 'future' ? i.product.underlying : '');
   const end = (i) => i.product.expiry ?? i.product.maturity ?? '';
@@ -185,6 +188,95 @@ function showChain() {
   show('market', el('table', '', el('thead', '', el('tr', '', wide('Calls', 5), el('th', ''), wide('Puts', 5)),
     el('tr', '', ...headings.map((h) => el('th', h === 'Strike' ? 'group' : 'n', h)))), el('tbody', '', ...rows)));
 }
+
+// ---- Strategies ----
+
+// Each part is [kind, steps away from the current price, quantity], where a step is one strike.
+const HELD = 'held';
+const STRATEGIES = {
+  covered: ['Covered call', 'You own the shares and sell the right to buy them higher up. You earn a little extra, but give up large gains.', [['stock', 0, 1], ['call', 1, -1]]],
+  protective: ['Protective put', 'Insurance for your shares. You pay a little, and below the strike price you lose nothing more.', [['stock', 0, 1], ['put', -1, 1]]],
+  long_call: ['Long call', 'You expect a rise. You can lose only what you paid.', [['call', 0, 1]]],
+  long_put: ['Long put', 'You expect a fall. You can lose only what you paid.', [['put', 0, 1]]],
+  bull: ['Bull call spread', 'You expect a modest rise. Selling the higher call makes it cheaper, and limits the profit.', [['call', 0, 1], ['call', 2, -1]]],
+  bear: ['Bear put spread', 'You expect a modest fall. Selling the lower put makes it cheaper, and limits the profit.', [['put', 0, 1], ['put', -2, -1]]],
+  straddle: ['Straddle', 'You expect a big move, but do not know which way.', [['call', 0, 1], ['put', 0, 1]]],
+  strangle: ['Strangle', 'Like a straddle, but cheaper, and it needs an even bigger move.', [['call', 1, 1], ['put', -1, 1]]],
+  condor: ['Iron condor', 'You expect the price to stay where it is. You are paid up front, and the outer options limit the loss.', [['put', -2, 1], ['put', -1, -1], ['call', 1, -1], ['call', 2, 1]]],
+  butterfly: ['Butterfly', 'You expect the price to end up very close to the middle strike. It is cheap, and it rarely pays in full.', [['call', -1, 1], ['call', 0, -2], ['call', 1, 1]]],
+  [HELD]: ['What I hold now', 'Your shares and options in this stock together.', []],
+};
+$('template').replaceChildren(...Object.entries(STRATEGIES).map(([id, [title]]) => new Option(title, id)));
+let strategyId = crypto.randomUUID();
+
+function strategyLegs() {
+  const [underlying, expiry] = [$('underlying').value, $('expiry').value];
+  const options = market.instruments.filter((i) => kindOf(i) === 'option' && i.product.underlying === underlying && i.product.expiry === expiry);
+  const strikes = [...new Set(options.map((i) => Number(i.product.strike)))].sort((a, b) => a - b);
+  const now = Number(find(underlying).ask);
+  const middle = strikes.reduce((best, s, i) => (Math.abs(s - now) < Math.abs(strikes[best] - now) ? i : best), 0);
+  const count = Math.max(1, Math.floor(Number($('contracts').value) || 1));
+  return STRATEGIES[$('template').value][2].map(([kind, steps, qty]) => (kind === 'stock'
+    ? { symbol: underlying, qty: qty * 100 * count }
+    : { symbol: options.find((i) => i.product.kind === kind && Number(i.product.strike) === strikes[middle + steps])?.symbol, qty: qty * count }));
+}
+
+async function showStrategy() {
+  const id = $('template').value;
+  const underlying = $('underlying').value;
+  const stock = find(underlying);
+  $('spot').textContent = `${underlying} trades at ${stock.bid} / ${stock.ask}.`;
+  $('strategy-note').textContent = STRATEGIES[id][1];
+  $('contracts-label').hidden = $('trade-strategy').hidden = id === HELD;
+  const legs = strategyLegs();
+  let payoff;
+  try {
+    if (legs.some((leg) => !leg.symbol)) throw new Error('There are not enough strike prices around the current price. More are added when a day ends.');
+    payoff = id === HELD
+      ? await api('GET', `/accounts/${account}/payoff?underlying=${underlying}`)
+      : await api('POST', '/strategies/preview', { legs });
+  } catch (error) {
+    $('strategy-note').textContent = id === HELD ? `You have no ${underlying} shares or options.` : error.message;
+    for (const part of ['strategy-legs', 'strategy-totals', 'payoff']) $(part).replaceChildren();
+    return;
+  }
+  if (id !== $('template').value || underlying !== $('underlying').value) return;
+  $('strategy-legs').hidden = id === HELD;
+  table('strategy-legs', ['Part', '', '#Quantity', '#Price'], legs.map(({ symbol, qty }) => el('tr', '',
+    cell(symbol), cell(qty > 0 ? 'Buy' : 'Sell', qty > 0 ? 'buy' : 'sell'), cell(shares(Math.abs(qty)), 'n'),
+    cell(qty > 0 ? find(symbol).ask : find(symbol).bid, 'n'))), '');
+  const paid = payoff.cost[0] === '-' ? ['You receive', amount(payoff.cost.slice(1))] : ['You pay', amount(payoff.cost)];
+  show('strategy-totals', el('dl', 'totals-row', total(...paid),
+    total('Most you can gain', payoff.best === null ? 'No limit' : estimate(payoff.best)),
+    total('Most you can lose', payoff.worst === null ? 'No limit' : estimate(Math.max(0, -payoff.worst)), payoff.worst === null ? 'down' : ''),
+    total('Breaks even at', payoff.break_evens.map((at) => at.toFixed(2)).join(' and ') || 'Never'),
+    total('Chance of a profit', payoff.chance_of_profit === null ? '–' : `about ${payoff.chance_of_profit.toFixed(0)}%`)));
+  const { points } = payoff;
+  lineChart($('payoff'), {
+    label: 'Profit at expiry for each price of the stock',
+    points: points.map((p) => ({ x: p.price, y: p.at_expiry, text: `${profitText(p.at_expiry)} at expiry` })),
+    second: points.map((p) => ({ x: p.price, y: p.today })),
+    marks: [], lines: [{ y: 0, text: '' }], endText: 'At expiry',
+    xTicks: (low, high, width) => ticks(low, high, roundStep(high - low, Math.max(3, width / 110))).map((x) => ({ x, text: x.toFixed(0) })),
+    xText: (x) => `if ${underlying} is at ${x.toFixed(2)}, and ${profitText(points.find((p) => p.price === x).today)} today`,
+    yText: (y) => Math.round(y).toLocaleString('en-US'),
+  });
+}
+$('template').onchange = $('contracts').oninput = () => { $('strategy-message').textContent = ''; showStrategy(); };
+$('trade-strategy').onclick = async () => {
+  const message = $('strategy-message');
+  try {
+    const orders = await api('POST', '/strategies', { account, client_order_id: strategyId, legs: strategyLegs() });
+    message.className = '';
+    message.textContent = `Done: orders ${orders.map((o) => '#' + o.id).join(', ')}`;
+    strategyId = crypto.randomUUID();
+  } catch (error) {
+    message.className = 'down';
+    message.textContent = error.message;
+    if (!(error instanceof TypeError)) strategyId = crypto.randomUUID();
+  }
+  await refresh();
+};
 
 const term = (years) => (years < 1 ? `${years * 12}M` : `${years}Y`);
 function showCurve() {
@@ -604,9 +696,9 @@ function showPanel(id) {
   $('filter').hidden = id !== 'orders';
   refresh();
 }
-tabs('products', PRODUCTS, showProducts);
+tabs('products', [...PRODUCTS, ['strategy', 'Strategies']], showProducts);
 tabs('panels', PANELS, showPanel);
-for (const id of ['underlying', 'expiry']) $(id).onchange = showChain;
+for (const id of ['underlying', 'expiry']) $(id).onchange = showProducts;
 
 async function refresh() {
   const wanted = account;
