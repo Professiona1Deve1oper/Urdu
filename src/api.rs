@@ -350,6 +350,8 @@ struct PlaceOrder {
     time_in_force: Option<TimeInForce>,
     /// Places an exit for whatever this order fills.
     exit: Option<Exit>,
+    /// Trades in equal pieces over this time.
+    spread_seconds: Option<u32>,
 }
 
 impl TryFrom<PlaceOrder> for OrderRequest {
@@ -390,6 +392,7 @@ impl TryFrom<PlaceOrder> for OrderRequest {
             qty: body.qty,
             time_in_force: body.time_in_force.unwrap_or(usual),
             exit: body.exit,
+            spread_seconds: body.spread_seconds,
             parent: None,
         })
     }
@@ -427,11 +430,16 @@ struct OrderView {
     /// The exit that this order will get, and for an automatic exit the order it protects.
     exit: Option<Exit>,
     parent: Option<OrderId>,
+    spread_seconds: Option<u32>,
     /// For stop orders: whether the stop price has been reached.
     triggered: bool,
     status: Status,
     filled: Qty,
     avg_price: Option<Price>,
+    /// What the market offered when the order was placed.
+    arrival_price: Option<Price>,
+    /// What it cost more than at that price. Negative if it cost less.
+    slippage: Option<Money>,
     fees: Money,
     reason: Option<String>,
     placed_at: u64,
@@ -460,10 +468,15 @@ impl OrderView {
             },
             exit: request.exit,
             parent: request.parent,
+            spread_seconds: request.spread_seconds,
             triggered: order.is_triggered(),
             status: order.status,
             filled: order.filled,
             avg_price: average(engine, &request.symbol, order.filled_value, order.filled as i64),
+            arrival_price: order.arrival,
+            slippage: engine
+                .instrument(&request.symbol)
+                .and_then(|instrument| order.slippage(instrument)),
             fees: order.fees,
             reason: order.reason.clone(),
             placed_at: history.first().map_or(0, |event| event.at),

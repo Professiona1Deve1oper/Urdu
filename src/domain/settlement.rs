@@ -306,9 +306,10 @@ impl Engine {
             qty: qty.unsigned_abs(),
             time_in_force: TimeInForce::Ioc,
             exit: None,
+            spread_seconds: None,
             parent: None,
         };
-        self.record(Event::OrderAccepted { order, request });
+        self.accept(order, request);
         self.trade(order);
     }
 }

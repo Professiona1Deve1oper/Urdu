@@ -4,6 +4,8 @@ use super::{AccountId, Instrument, Money, Price, Qty, Quote, margin::Pending};
 
 pub type OrderId = u64;
 
+const SPREAD_PIECES: u128 = 20;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
@@ -135,6 +137,10 @@ pub struct OrderRequest {
     /// Protects whatever this order buys or sells short, from the moment it fills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<Exit>,
+    /// Trades in equal pieces over this many seconds, instead of all at once. A large order moves
+    /// through what is on offer more gently that way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread_seconds: Option<u32>,
     /// For an exit that was placed automatically: the order it protects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<OrderId>,
@@ -156,6 +162,10 @@ pub struct Order {
     pub fees: Money,
     /// Why the order was rejected, canceled or expired.
     pub reason: Option<String>,
+    /// When it was accepted, in milliseconds since the Unix epoch.
+    pub placed_at: u64,
+    /// What the market offered when it was accepted.
+    pub arrival: Option<Price>,
     /// Among orders at the same price, the lowest number trades first.
     pub priority: u64,
 }
@@ -173,12 +183,32 @@ impl Order {
             filled_value: Money::ZERO,
             fees: Money::ZERO,
             reason: None,
+            placed_at: 0,
+            arrival: None,
             priority: id,
         }
     }
 
     pub fn remaining(&self) -> Qty {
         self.qty - self.filled
+    }
+
+    /// How much may be filled by now. That is everything, unless the order is spread over time.
+    pub(super) fn due(&self, now: u64) -> Qty {
+        let Some(seconds) = self.request.spread_seconds else {
+            return self.qty;
+        };
+        let elapsed = now.saturating_sub(self.placed_at) as u128;
+        let pieces = elapsed * SPREAD_PIECES / (u128::from(seconds) * 1_000) + 1;
+        (u128::from(self.qty) * pieces.min(SPREAD_PIECES)).div_ceil(SPREAD_PIECES) as Qty
+    }
+
+    /// What the order cost more than it would have at the price when it was placed, fees left out.
+    /// Negative if waiting paid off.
+    pub fn slippage(&self, instrument: &Instrument) -> Option<Money> {
+        let at_arrival = instrument.value(self.arrival?, self.filled as i64);
+        let extra = self.filled_value - at_arrival;
+        (self.filled > 0).then(|| extra.times(self.request.side.sign()))
     }
 
     pub fn is_exit(&self) -> bool {

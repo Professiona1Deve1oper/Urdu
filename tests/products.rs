@@ -96,6 +96,7 @@ impl Desk {
             qty,
             time_in_force,
             exit: None,
+            spread_seconds: None,
             parent: None,
         };
         let id = self.engine.place(request).unwrap().0;

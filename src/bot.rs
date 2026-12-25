@@ -179,6 +179,7 @@ fn place(
         qty,
         time_in_force,
         exit: None,
+        spread_seconds: None,
         parent: None,
     })?;
     Ok(())

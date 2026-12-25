@@ -20,7 +20,13 @@ pub enum Event {
     TradingHalted { account: AccountId, reason: String },
     TradingResumed { account: AccountId },
 
-    OrderAccepted { order: OrderId, request: OrderRequest },
+    /// `price` is what the market offered at that moment.
+    OrderAccepted {
+        order: OrderId,
+        request: OrderRequest,
+        #[serde(default)]
+        price: Option<Price>,
+    },
     OrderRejected { order: OrderId, request: OrderRequest, reason: String },
     OrderAmended { order: OrderId, qty: Qty, pricing: Pricing },
     /// The market price reached the order's stop price.

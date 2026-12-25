@@ -22,6 +22,8 @@ const MAX_POSITION: Qty = 1_000_000;
 const MAX_MULTIPLIER: Qty = 1_000;
 /// The most parts that can be traded together.
 const MAX_LEGS: usize = 6;
+const MIN_SPREAD: u32 = 10;
+const MAX_SPREAD: u32 = 24 * 60 * 60;
 
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum Error {
@@ -227,10 +229,7 @@ impl Engine {
                 self.record(Event::OrderRejected { order: id, request, reason });
             }
             Ok(()) => {
-                self.record(Event::OrderAccepted { order: id, request });
-                let order = &self.orders[&id];
-                let price = self.quotes[&order.request.symbol].price_for(order.request.side);
-                self.trail(id, price);
+                self.accept(id, request);
                 self.trade(id);
             }
         }
@@ -254,6 +253,16 @@ impl Engine {
         }
         if request.qty == 0 {
             return invalid("the quantity must be at least 1");
+        }
+        if let Some(seconds) = request.spread_seconds {
+            // Without a limit, a rising price could make it cost more than the account has.
+            let waits = request.time_in_force.can_rest();
+            if !matches!(request.pricing, Pricing::Limit(_)) || !waits {
+                return invalid("only day and gtc orders with a limit can be spread over time");
+            }
+            if !(MIN_SPREAD..=MAX_SPREAD).contains(&seconds) {
+                return invalid(format!("spread it over {MIN_SPREAD} to {MAX_SPREAD} seconds"));
+            }
         }
         if request.pricing == Pricing::Market && request.time_in_force.can_rest() {
             return invalid("a market order trades immediately, so use ioc or fok");
@@ -309,6 +318,7 @@ impl Engine {
                 qty: qty.unsigned_abs(),
                 time_in_force: TimeInForce::Fok,
                 exit: None,
+                spread_seconds: None,
                 parent: None,
             })
             .collect();
@@ -350,7 +360,7 @@ impl Engine {
         for request in requests {
             let order = self.next_order_id();
             placed.push(order);
-            self.record(Event::OrderAccepted { order, request });
+            self.accept(order, request);
             self.trade(order);
         }
         Ok(placed)
@@ -439,7 +449,8 @@ impl Engine {
         }
         let (side, time_in_force) = (order.request.side, order.request.time_in_force);
         let (account, symbol) = (order.request.account, order.request.symbol.clone());
-        let wanted = self.can_fill(order);
+        let due = order.due(self.now).saturating_sub(order.filled);
+        let wanted = self.can_fill(order).min(due);
         let Some(quote) = self.quotes.get_mut(&symbol) else {
             return;
         };
@@ -530,12 +541,17 @@ impl Engine {
             qty: filled,
             time_in_force: TimeInForce::Gtc,
             exit: None,
+            spread_seconds: None,
             parent: Some(id),
         };
         // It needs no risk check, because it can only close what was just opened. It trades from
         // the next quote on.
-        let (order, price) = (self.next_order_id(), self.quotes[&request.symbol].price_for(side));
-        self.record(Event::OrderAccepted { order, request });
+        self.accept(self.next_order_id(), request);
+    }
+
+    pub(super) fn accept(&mut self, order: OrderId, request: OrderRequest) {
+        let price = self.quotes[&request.symbol].price_for(request.side);
+        self.record(Event::OrderAccepted { order, request, price: Some(price) });
         self.trail(order, price);
     }
 
@@ -754,8 +770,10 @@ impl Engine {
                 self.account_mut(*account).halted = Some(reason.clone());
             }
             Event::TradingResumed { account } => self.account_mut(*account).halted = None,
-            Event::OrderAccepted { order, request } => {
-                self.add_order(Order::new(*order, request.clone()), recorded.seq);
+            Event::OrderAccepted { order, request, price } => {
+                let mut new = Order::new(*order, request.clone());
+                (new.placed_at, new.arrival) = (recorded.at, *price);
+                self.add_order(new, recorded.seq);
                 let open = self.open_by_account.entry(request.account).or_default();
                 open.insert(*order);
                 let open = self.open_by_symbol.entry(request.symbol.clone()).or_default();

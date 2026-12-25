@@ -388,7 +388,7 @@ function showOrders(orders) {
       el('td', '', button('#' + o.id, 'small', () => showDetails(o.id))),
       el('td', o.side, o.side === 'buy' ? 'Buy' : 'Sell'), el('td', '', o.symbol),
       el('td', 'n', `${shares(o.filled)} of ${shares(o.qty)}`), el('td', 'n', priceOf(o)),
-      el('td', 'n', price(o.symbol, o.avg_price, 2)), el('td', '', isWaiting(o) ? 'Waiting for stop' : STATUS[o.status]),
+      el('td', 'n', price(o.symbol, o.avg_price, 2)), el('td', '', isWaiting(o) ? 'Waiting for stop' : o.spread_seconds && isOpen(o) ? 'Spreading' : STATUS[o.status]),
       el('td', 'reason', o.reason || ''),
       el('td', 'n', isOpen(o) ? button('Cancel', 'small', () => act(() => api('POST', `/orders/${o.id}/cancel`))) : ''))),
     'No orders to show.');
@@ -406,7 +406,7 @@ function describe({ event: e }) {
     return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
   };
   switch (e.type) {
-    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}`;
+    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}`;
     case 'order_rejected': return `Rejected: ${e.reason}`;
     case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
     case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
@@ -433,6 +433,11 @@ async function showDetails(id) {
   $('history').replaceChildren(...order.history.map((h) =>
     el('li', '', describe(h), el('span', 'quiet', '  ' + new Date(h.at).toLocaleTimeString()))));
   $('details-message').textContent = '';
+  // How well it went: the price it got against the price when it was placed.
+  const { slippage } = order;
+  const verdict = !slippage ? '' : trend(slippage) === 'up' ? `${amount(slippage)} worse than` : trend(slippage) === 'down' ? `${amount(slippage.slice(1))} better than` : 'exactly';
+  $('quality').hidden = !verdict || order.type === 'exit';
+  $('quality').textContent = `Average price ${price(order.symbol, order.avg_price, 2)}. That is ${verdict} the price when it was placed, ${price(order.symbol, order.arrival_price)}, for all that was filled.`;
   const amend = $('amend');
   amend.hidden = !isOpen(order);
   amend.qty.value = order.qty;
@@ -507,6 +512,9 @@ function updateTicket() {
     option.disabled = type === 'market' ? waits : stops && !waits;
   }
   if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = stops ? 'gtc' : 'ioc';
+  const spreads = ticket.spread_seconds;
+  spreads.disabled = type !== 'limit' || !['day', 'gtc'].includes(ticket.time_in_force.value);
+  spreads.parentElement.hidden = spreads.disabled;
   const instrument = find(ticket.symbol.value);
   const stopHint = exits ? ' Fill in at least one price. It only ever closes a position you have.' : !stops ? '' : selling
     ? ' Sells once the bid falls to the stop price. Use it to limit a loss.'
@@ -544,6 +552,7 @@ ticket.onsubmit = async (event) => {
       account, client_order_id: clientOrderId, symbol: ticket.symbol.value, side: ticket.side.value,
       type: ticket.type.value, qty: Number(ticket.qty.value), time_in_force: ticket.time_in_force.value,
       ...prices(ticket), ...exitOf(ticket),
+      ...(!ticket.spread_seconds.disabled && ticket.spread_seconds.value && { spread_seconds: Number(ticket.spread_seconds.value) }),
     });
     const failed = order.status === 'rejected';
     const status = isWaiting(order) ? `waiting for ${order.stop_price}` : STATUS[order.status].toLowerCase();

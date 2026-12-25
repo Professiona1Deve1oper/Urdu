@@ -87,6 +87,7 @@ impl Desk {
             qty,
             time_in_force: tif,
             exit: None,
+            spread_seconds: None,
             parent: None,
         }
     }
@@ -595,6 +596,50 @@ fn filling_in_parts_costs_the_same_fee_as_filling_at_once() {
     assert_eq!(desk.summary().account.cash, money("9929.96"));
 }
 
+#[test]
+fn a_spread_order_trades_piece_by_piece() {
+    let mut desk = desk_with(cash_only(), 0);
+    desk.quote("9.99", "10.00", 1_000);
+    let limit = Pricing::Limit(price("10.10"));
+    let mut request = desk.request(Buy, 100, limit, Gtc);
+    request.spread_seconds = Some(100);
+    let id = desk.engine.place(request.clone()).unwrap().0;
+    assert_eq!(desk.order(id).filled, 5, "the first of 20 pieces trades at once");
+    desk.quote("9.99", "10.00", 1_000);
+    assert_eq!(desk.order(id).filled, 5, "the next piece is not due yet");
+
+    desk.engine.set_time(10_000);
+    desk.quote("10.01", "10.02", 1_000);
+    assert_eq!(desk.order(id).filled, 15);
+    // Too expensive, so this piece has to wait.
+    desk.engine.set_time(50_000);
+    desk.quote("10.49", "10.50", 1_000);
+    assert_eq!(desk.order(id).filled, 15);
+    desk.quote("10.01", "10.02", 1_000);
+    assert_eq!(desk.order(id).filled, 55);
+    desk.engine.set_time(500_000);
+    desk.quote("9.95", "9.96", 1_000);
+    assert_eq!(desk.order(id).status, Status::Filled);
+    // 50 shares cost 0.02 more than at the start, and 45 cost 0.04 less.
+    let instrument = desk.engine.instrument(SYMBOL).unwrap();
+    assert_eq!(desk.order(id).slippage(instrument), Some(money("-0.80")));
+
+    // The whole order counts from the start, so the same shares cannot be sold twice.
+    let mut request = desk.request(Sell, 80, Pricing::Limit(price("9.90")), Gtc);
+    request.spread_seconds = Some(100);
+    desk.engine.place(request).unwrap();
+    let second = desk.limit(Sell, 30, "9.90", Gtc);
+    assert_eq!(desk.order(second).status, Status::Rejected);
+
+    for (pricing, tif, seconds) in
+        [(limit, Ioc, 60), (Pricing::Market, Ioc, 60), (Pricing::Market, Day, 60), (limit, Day, 1)]
+    {
+        let mut request = desk.request(Buy, 100, pricing, tif);
+        request.spread_seconds = Some(seconds);
+        assert!(matches!(desk.engine.place(request), Err(Error::Invalid(_))));
+    }
+}
+
 /// Thousands of random actions. After each one the books must balance.
 #[test]
 fn the_books_always_balance() {
@@ -605,7 +650,7 @@ fn the_books_always_balance() {
         let mut mid = 100_00;
         let (mut fills, mut triggered) = (0, 0);
         for step in 0..1_500 {
-            desk.engine.set_time(step);
+            desk.engine.set_time(step * 100);
             let orders = desk.engine.orders(desk.account).len().max(1) as u64;
             match random.u32(0..10) {
                 0..=3 => {
@@ -632,6 +677,9 @@ fn the_books_always_balance() {
                             trail: random.bool().then(|| Price::from_cents(100)),
                         });
                     }
+                    let can_wait = matches!(pricing, Pricing::Limit(_)) && tif.can_rest();
+                    // Time moves by 100 milliseconds a step, so a new piece is due every 5 steps.
+                    request.spread_seconds = (can_wait && random.u32(0..4) == 0).then_some(10);
                     desk.engine.place(request).unwrap();
                 }
                 4 if desk.placed > 0 => {
