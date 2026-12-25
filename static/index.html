@@ -39,6 +39,9 @@
   th, td { text-align: left; padding: 7px 14px; white-space: nowrap; }
   th { font-weight: 500; color: var(--quiet); font-size: 13px; }
   tbody tr { border-top: 1px solid var(--line); }
+  .market th, .market td { padding-inline: 7px; }
+  .market :is(th, td):first-child { padding-left: 14px; }
+  .market :is(th, td):last-child { padding-right: 14px; }
   .n { text-align: right; }
   .quiet { color: var(--quiet); }
   .reason { white-space: normal; min-width: 170px; color: var(--quiet); font-size: 13px; }
@@ -93,7 +96,7 @@
   <div class="column">
     <section>
       <div class="head"><h2>Market</h2><span class="quiet">Pick a price to trade</span></div>
-      <div class="scroll"><table>
+      <div class="scroll"><table class="market">
         <thead><tr><th>Symbol</th><th class="n">Bid</th><th class="n">Ask</th><th class="n">Shares</th></tr></thead>
         <tbody id="quotes"></tbody>
       </table></div>
@@ -356,6 +359,7 @@ function updateTicket() {
   const stops = type.startsWith('stop');
   ticket.limit_price.disabled = type === 'market' || type === 'stop';
   ticket.stop_price.disabled = !stops;
+  for (const name of ['limit_price', 'stop_price']) ticket[name].parentElement.hidden = ticket[name].disabled;
   for (const option of ticket.time_in_force.options) {
     const waits = ['day', 'gtc'].includes(option.value);
     option.disabled = type === 'market' ? waits : stops && !waits;
