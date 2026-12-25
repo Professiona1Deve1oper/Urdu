@@ -194,9 +194,20 @@ So far you traded with a simulated market, which always has something on offer. 
 3. Open a second account from the list at the top, and sell 50 NOVA there with type **Market**.
 4. Click both orders to see their history.
 
+5. Now try to earn the gap. Pick **ORBT**, and place a **Limit** order to buy 100 one cent above the
+   best buyer, and another to sell 100 one cent below the best seller. Simulated customers trade with
+   whoever offers the best price, so one of them may come to you.
+
 **Look for:** the seller got your price, which was better than the simulated bid, and you paid less
 than the ask. Both sides were better off, because you waited and the other one did not have to. If
 nobody had come, or the price had run away, you would have had nothing. That is the price of waiting.
+You also paid no fee: exchanges reward those who wait, because they give the others something to trade
+with.
+
+Step 5 looks like free money, but it is not. Over 600 simulated markets, both orders filled within a
+minute 4 times out of 5, for a gain of about 10. In the other cases the price ran away after one side
+had filled, or it moved past an order at once. On average it lost 36. Firms that do this all day are
+called market makers. They move their orders many times a second to avoid exactly that.
 
 **Read:** `matches` in `src/domain/book.rs`. It walks along the waiting orders and stops at the first
 price that is not good enough.

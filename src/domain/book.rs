@@ -134,6 +134,40 @@ impl Engine {
         matches
     }
 
+    /// A customer comes in and trades with the waiting orders that beat the simulated market.
+    /// Returns how much was traded.
+    pub fn visit(&mut self, symbol: &str, side: Side, qty: Qty) -> Qty {
+        let Some(quote) = self.quotes.get(symbol) else {
+            return 0;
+        };
+        // An order that is even better than the other side of the market trades with that anyway.
+        let (market, other) = (quote.price_for(side), quote.price_for(side.opposite()));
+        let mut left = qty;
+        let mut trades = Vec::new();
+        for id in self.books.line(symbol, side.opposite()) {
+            let order = &self.orders[&id];
+            let price = waiting_at(order).expect("only waiting orders are in the book");
+            if is_worse(side, price, market) || left == 0 {
+                break;
+            }
+            if is_worse(side, price, other) {
+                let qty = order.ready(self.now).min(left);
+                left -= qty;
+                trades.push((id, qty, price));
+            }
+        }
+        for (id, qty, price) in trades.into_iter().filter(|(_, qty, _)| *qty > 0) {
+            self.fill(id, qty, price, None, true);
+        }
+        qty - left
+    }
+
+    /// The products that someone waits to trade.
+    pub fn waited_for(&self) -> BTreeSet<String> {
+        let waiting = self.books.sides.iter().filter(|(_, line)| !line.is_empty());
+        waiting.map(|((symbol, _), _)| symbol.clone()).collect()
+    }
+
     /// The best price among the waiting orders that this side could trade with.
     pub(super) fn best_waiting(&self, symbol: &str, side: Side) -> Option<Price> {
         let first = self.books.line(symbol, side.opposite()).next()?;

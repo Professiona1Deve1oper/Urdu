@@ -384,12 +384,14 @@ impl<'a> Story<'a> {
     /// Adds what is particular to one event.
     fn details(&self, event: &Event, report: Message) -> Message {
         match event {
-            Event::OrderFilled { qty, price, fee, accrued, .. } => report
+            Event::OrderFilled { qty, price, fee, accrued, waited, .. } => report
                 .with(32, qty)
                 .with(31, price)
                 .with(12, fee)
                 .with(13, 3)
-                .with_some(159, (*accrued != Money::ZERO).then_some(accrued)),
+                .with_some(159, (*accrued != Money::ZERO).then_some(accrued))
+                // Whether it added to what was on offer, or took from it.
+                .with(851, if *waited { 1 } else { 2 }),
             Event::OrderCanceled { reason, .. } => report.with(58, reason),
             Event::OrderRejected { reason, .. } => report.with(103, 99).with(58, reason),
             Event::OrderExpired { reason, .. } => report.with(58, reason),

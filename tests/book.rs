@@ -112,8 +112,8 @@ fn two_accounts_trade_with_each_other() {
 
     let (ann, ben) = (market.engine.account(1).unwrap(), market.engine.account(2).unwrap());
     assert_eq!((ann.position_qty(NOVA), ben.position_qty(NOVA)), (30, -30));
-    // What one pays the other gets, and both pay the fee.
-    assert_eq!((ann.cash, ben.cash), (money("96998.50"), money("102998.50")));
+    // What one pays the other gets. Only the one who did not wait pays the fee.
+    assert_eq!((ann.cash, ben.cash), (money("97000.00"), money("102998.50")));
 }
 
 #[test]
@@ -234,6 +234,43 @@ fn orders_leave_the_book_when_they_end() {
     assert_eq!(market.fills(sell), [(10, "99.00".into(), None)]);
 }
 
+#[test]
+fn customers_trade_with_orders_that_beat_the_market() {
+    let mut market = market();
+    let far = market.limit(1, Buy, 10, "98.00");
+    let near = market.limit(1, Buy, 10, "100.00");
+    let best = market.limit(2, Buy, 10, "100.50");
+    // This one is worse for a customer than the simulated market.
+    let sell = market.limit(3, Sell, 10, "102.00");
+    assert_eq!(market.engine.visit(NOVA, Sell, 15), 15);
+    assert_eq!(market.engine.visit(NOVA, Buy, 15), 0);
+    assert_eq!(market.fills(best), [(10, "100.50".into(), None)]);
+    assert_eq!(market.fills(near), [(5, "100.00".into(), None)]);
+    assert_eq!((market.order(far).filled, market.order(sell).filled), (0, 0));
+    assert_eq!(market.engine.quote(NOVA).unwrap().bid_size, 100);
+    assert_eq!(market.engine.account(2).unwrap().fees, Money::ZERO);
+
+    // An order that is as good as the other side of the market trades with that, not with customers.
+    let high = market.limit(3, Buy, 150, "101.00");
+    assert_eq!(market.order(high).filled, 100);
+    assert_eq!(market.engine.visit(NOVA, Sell, 5), 5);
+    assert_eq!(market.order(high).filled, 100);
+    assert_eq!(market.order(near).filled, 10);
+}
+
+#[test]
+fn only_the_part_that_did_not_wait_costs_a_fee() {
+    let mut market = market();
+    let buy = market.limit(1, Buy, 150, "101.00");
+    assert_eq!(market.order(buy).fees, money("101.00").times(100).bps(5));
+    market.market(2, Sell, 20);
+    assert_eq!(market.order(buy).fees, money("101.00").times(100).bps(5));
+    market.quote("99.00", "100.00", 100);
+    let paid = money("101.00").times(100) + money("100.00").times(30);
+    assert_eq!(market.order(buy).status, Status::Filled);
+    assert_eq!(market.order(buy).fees, paid.bps(5));
+}
+
 /// Random orders from three accounts. Whatever they do, no money appears or disappears, the best
 /// price always goes first, and no two orders that could trade are left waiting.
 #[test]
@@ -275,6 +312,7 @@ fn a_busy_book_stays_fair() {
                         let _ = market.engine.amend(id, change);
                     }
                 }
+                8 => drop(market.engine.visit(NOVA, side, fastrand::u64(1..=50))),
                 _ => {
                     mid = (mid + fastrand::i64(-40..=40)).clamp(50_00, 200_00);
                     let cents = |cents| Price::from_cents(cents).to_string();

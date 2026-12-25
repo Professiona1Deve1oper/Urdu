@@ -455,7 +455,7 @@ function describe({ event: e }) {
     case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
     case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
     case 'stop_moved': return `Stop moved to ${e.stop}`;
-    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, fee ${e.fee}${/[1-9]/.test(e.accrued) ? `, bond interest ${e.accrued}` : ''}${e.with ? `, with order #${e.with} of another account` : ''}`;
+    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, ${e.waited ? 'no fee because it waited' : `fee ${e.fee}`}${/[1-9]/.test(e.accrued) ? `, bond interest ${e.accrued}` : ''}${e.with ? `, with order #${e.with} of another account` : ''}`;
     case 'order_canceled': return `Canceled: ${e.reason}`;
     case 'order_expired': return `Expired: ${e.reason}`;
     case 'account_opened': return `Account opened with ${amount(e.deposit)}`;

@@ -16,7 +16,7 @@ use crate::{
     desk::{Desk, Stopped},
     domain::{
         BOND_MULTIPLIER, CurvePoint, Date, Engine, Error, Fee, Instrument, Money, OptionKind,
-        Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER,
+        Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER, Side,
     },
     pricing::{self, Greeks},
 };
@@ -64,6 +64,9 @@ const HIGHEST_RATE: f64 = 15.0;
 const REPO_TERMS: [u32; 3] = [1, 7, 30];
 /// How far a price moves when an order takes everything on offer, as a share of it.
 const IMPACT: f64 = 0.001;
+
+/// How likely it is that a customer comes to each side of a product, for every change of prices.
+const CUSTOMERS: f64 = 0.25;
 
 const INDEX: &str = "INDEX";
 const OIL: &str = "OIL";
@@ -578,6 +581,19 @@ pub fn tick(engine: &mut Engine) {
     }
     move_curve(&mut view.curve, draw(0.006), draw(0.003), 0.0002);
     publish(engine, &view);
+    customers(engine);
+}
+
+/// Now and then a customer trades with an account that waits at a better price than the market.
+fn customers(engine: &mut Engine) {
+    for symbol in engine.waited_for() {
+        for side in [Side::Buy, Side::Sell] {
+            let offered = engine.quote(&symbol).map_or(0, |quote| quote.size_for(side));
+            if fastrand::f64() < CUSTOMERS {
+                engine.visit(&symbol, side, fastrand::u64(1..=(offered / 4).max(1)));
+            }
+        }
+    }
 }
 
 /// Buying everything on offer pushes the price up, and selling to every bidder pushes it down.

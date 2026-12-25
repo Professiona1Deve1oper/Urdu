@@ -123,7 +123,8 @@ quantity or changing its price sends it to the back of the queue.
 **Order book.** Accounts also trade with each other. A limit order that waits is on offer to all
 others, next to the simulated market, and an incoming order takes the best price first, whoever
 offers it. The trade happens at the price of the order that was waiting. An account never trades with
-itself: its own orders are passed over. Stop orders and exits stay out of the book until they trigger.
+itself: its own orders are passed over. Now and then a simulated customer also trades with an order
+that waits at a better price than the market. When others come to an order that waits, it pays no fee. Stop orders and exits stay out of the book until they trigger.
 
 **Risk checks.** Before an order or an amendment is accepted, it is checked against the account's
 trading halt, order size and value limits, position limit, free money, and a price band that catches

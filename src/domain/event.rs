@@ -54,6 +54,9 @@ pub enum Event {
         accrued: Money,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         with: Option<OrderId>,
+        /// Whether this order was waiting in the book until the other side came. That is free.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waited: bool,
     },
     OrderCanceled {
         order: OrderId,

@@ -557,15 +557,19 @@ impl Engine {
         if !order.status.is_open() {
             return;
         }
-        let time_in_force = order.request.time_in_force;
+        let (side, time_in_force) = (order.request.side, order.request.time_in_force);
+        let symbol = order.request.symbol.clone();
         let matches = self.matches(order, self.can_fill(order).min(order.ready(self.now)));
         let found: Qty = matches.iter().map(|found| found.qty).sum();
         let too_few = time_in_force == TimeInForce::Fok && found < order.remaining();
         if !too_few {
             for Match { qty, price, with } in &matches {
-                self.fill(id, *qty, *price, *with);
+                if let (None, Some(quote)) = (with, self.quotes.get_mut(&symbol)) {
+                    quote.take(side, *qty);
+                }
+                self.fill(id, *qty, *price, *with, false);
                 if let Some(other) = with {
-                    self.fill(*other, *qty, *price, Some(id));
+                    self.fill(*other, *qty, *price, Some(id), true);
                 }
             }
         }
@@ -586,19 +590,24 @@ impl Engine {
     }
 
     /// Records one side of a trade. `with` is the order on the other side, if there is one.
-    fn fill(&mut self, id: OrderId, qty: Qty, price: Price, with: Option<OrderId>) {
+    pub(super) fn fill(
+        &mut self,
+        id: OrderId,
+        qty: Qty,
+        price: Price,
+        with: Option<OrderId>,
+        waited: bool,
+    ) {
         let order = &self.orders[&id];
-        let OrderRequest { account, side, .. } = order.request;
+        let account = order.request.account;
         let symbol = order.request.symbol.clone();
         let instrument = &self.instruments[&symbol];
-        let fee = order.next_fee(instrument, instrument.value(price, qty as i64), qty);
+        let fee = match waited {
+            true => Money::ZERO,
+            false => order.next_fee(instrument, instrument.value(price, qty as i64), qty),
+        };
         let accrued = instrument.accrued(self.date).times(qty as i64);
-        if with.is_none()
-            && let Some(quote) = self.quotes.get_mut(&symbol)
-        {
-            quote.take(side, qty);
-        }
-        self.record(Event::OrderFilled { order: id, qty, price, fee, accrued, with });
+        self.record(Event::OrderFilled { order: id, qty, price, fee, accrued, with, waited });
         self.protect(id, qty);
         self.cancel_idle_exits(account, &symbol);
     }
@@ -943,12 +952,16 @@ impl Engine {
                 }
                 order.stop = Some(*stop);
             }
-            Event::OrderFilled { order: id, qty, price, fee, accrued, .. } => {
+            Event::OrderFilled { order: id, qty, price, fee, accrued, waited, .. } => {
                 let symbol = self.order_mut(*id).request.symbol.clone();
                 let value = self.instruments[&symbol].value(*price, *qty as i64);
                 let order = self.order_mut(*id);
                 order.filled += qty;
                 order.filled_value += value;
+                if *waited {
+                    order.free += qty;
+                    order.free_value += value;
+                }
                 order.fees += *fee;
                 order.status = Status::PartiallyFilled;
                 let done = order.remaining() == 0;

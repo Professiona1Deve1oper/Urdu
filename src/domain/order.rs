@@ -159,6 +159,9 @@ pub struct Order {
     pub filled: Qty,
     /// Total traded value of all fills.
     pub filled_value: Money,
+    /// The part that traded because others came to this waiting order, which costs no fee.
+    pub free: Qty,
+    pub free_value: Money,
     pub fees: Money,
     /// Why the order was rejected, canceled or expired.
     pub reason: Option<String>,
@@ -181,6 +184,8 @@ impl Order {
             status: Status::New,
             filled: 0,
             filled_value: Money::ZERO,
+            free: 0,
+            free_value: Money::ZERO,
             fees: Money::ZERO,
             reason: None,
             placed_at: 0,
@@ -247,7 +252,8 @@ impl Order {
     /// The fee for one more fill. Fees are worked out on the running total, so filling an order
     /// in many small pieces never costs more than filling it at once.
     pub(super) fn next_fee(&self, instrument: &Instrument, value: Money, qty: Qty) -> Money {
-        instrument.fee.total(self.filled_value + value, self.filled + qty) - self.fees
+        let value = self.filled_value - self.free_value + value;
+        instrument.fee.total(value, self.filled - self.free + qty) - self.fees
     }
 
     /// What could still trade if the order had this quantity and pricing.
