@@ -313,3 +313,31 @@ async fn repos_risk_and_the_calendar_work_over_http() {
     let days = download(&app, "/api/accounts/1/days.csv").await;
     assert_eq!(days.lines().count(), 7, "{days}");
 }
+
+#[tokio::test]
+async fn a_loss_limit_is_set_over_http_and_survives_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let app = start_new(&path).await;
+    let (status, account) =
+        send(&app, "POST", "/api/accounts/1/loss-limit", json!({ "amount": "1.00" })).await;
+    assert_eq!((status, &account["limits"]["max_daily_loss"]), (StatusCode::OK, &json!("1.00")));
+    let order = |id: &str| {
+        json!({ "account": 1, "client_order_id": id, "symbol": "NOVA",
+                "side": "buy", "type": "market", "qty": 100 })
+    };
+    let (_, first) = send(&app, "POST", "/api/orders", order("a")).await;
+    assert_ne!(first["status"], "rejected");
+    // The spread and the fee already cost more than 1.00.
+    let (_, second) = send(&app, "POST", "/api/orders", order("b")).await;
+    assert_eq!(second["status"], "rejected", "{second}");
+    drop(app);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let app = start(&path);
+    let account = get(&app, "/api/accounts/1").await;
+    assert!(account["stopped"].as_str().unwrap().contains("the limit for a day is 1.00"));
+    let (status, _) =
+        send(&app, "POST", "/api/accounts/1/loss-limit", json!({ "amount": "-1.00" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

@@ -59,6 +59,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts", get(accounts).post(open_account))
         .route("/api/accounts/{id}", get(account))
         .route("/api/accounts/{id}/halt", post(halt))
+        .route("/api/accounts/{id}/loss-limit", post(set_loss_limit))
         .route("/api/accounts/{id}/resume", post(resume))
         .route("/api/accounts/{id}/activity", get(activity))
         .route("/api/accounts/{id}/risk", get(risk))
@@ -175,11 +176,20 @@ struct Halt {
     reason: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LossLimit {
+    amount: Option<Money>,
+}
+
 #[derive(Serialize)]
 struct AccountView {
     id: AccountId,
     name: String,
     halted: Option<String>,
+    /// Why the account can only close positions today.
+    stopped: Option<String>,
+    profit_today: Money,
     deposited: Money,
     cash: Money,
     reserved: Money,
@@ -230,6 +240,8 @@ impl AccountView {
             id: account.id,
             name: account.name,
             halted: account.halted,
+            stopped: account.stopped,
+            profit_today: engine.profit_today(id)?,
             deposited: account.deposited,
             cash: account.cash,
             reserved: summary.reserved,
@@ -301,6 +313,21 @@ async fn resume(State(desk): State<Desk>, id: Id) -> ApiResult<Json<AccountView>
     let summary = desk
         .call(move |engine| {
             engine.resume(id)?;
+            AccountView::find(engine, id)
+        })
+        .await??;
+    Ok(Json(summary))
+}
+
+async fn set_loss_limit(
+    State(desk): State<Desk>,
+    id: Id,
+    body: Body<LossLimit>,
+) -> ApiResult<Json<AccountView>> {
+    let (Path(id), Json(body)) = (id?, body?);
+    let summary = desk
+        .call(move |engine| {
+            engine.set_loss_limit(id, body.amount)?;
             AccountView::find(engine, id)
         })
         .await??;

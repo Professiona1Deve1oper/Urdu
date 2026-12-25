@@ -533,6 +533,99 @@ fn halting_cancels_open_orders_and_blocks_new_ones() {
     assert_eq!(desk.order(after).status, Status::Filled);
 }
 
+fn with_loss_limit(limit: &str) -> Desk {
+    let limits = Limits { max_daily_loss: Some(money(limit)), ..Limits::default() };
+    desk_with(limits, 0)
+}
+
+#[test]
+fn losing_too_much_in_a_day_stops_everything_but_closing() {
+    let mut desk = with_loss_limit("250.00");
+    desk.market(Buy, 50);
+    let (buy, sell) = (desk.limit(Buy, 10, "90.00", Gtc), desk.limit(Sell, 10, "120.00", Gtc));
+    let exit = Pricing::Exit(Exit { stop: Some(price("80.00")), ..Exit::default() });
+    let request = desk.request(Sell, 40, exit, Gtc);
+    let exit = desk.engine.place(request).unwrap().0;
+
+    desk.quote("95.01", "96.01", 1_000);
+    desk.engine.enforce_loss_limits();
+    assert_eq!(desk.engine.account(1).unwrap().stopped, None);
+    desk.quote("95.00", "96.00", 1_000);
+    desk.engine.enforce_loss_limits();
+    assert_eq!([buy, sell].map(|id| desk.order(id).status), [Status::Canceled; 2]);
+    assert_eq!(desk.order(exit).status, Status::New, "protection stays");
+
+    // Nothing that opens a position, or that could do so later.
+    let more = desk.market(Buy, 1);
+    desk.assert_rejected(
+        more,
+        "stopped for today: it lost 250.00, and the limit for a day is 250.00",
+    );
+    let too_many = desk.market(Sell, 51);
+    desk.assert_rejected(too_many, "stopped for today");
+    let waits = desk.limit(Sell, 10, "97.00", Gtc);
+    desk.assert_rejected(waits, "stopped for today");
+    // Neither resuming nor a higher limit helps today.
+    desk.engine.resume(desk.account).unwrap();
+    desk.engine.set_loss_limit(desk.account, Some(money("9000.00"))).unwrap();
+    let still = desk.market(Buy, 1);
+    desk.assert_rejected(still, "stopped for today");
+
+    let close = desk.market(Sell, 50);
+    assert_eq!(desk.order(close).status, Status::Filled);
+    assert_eq!(desk.summary().positions[0].qty, 0);
+    assert_eq!(desk.order(exit).status, Status::Canceled, "there is nothing left to protect");
+    // The day counts from the last evening, so tomorrow starts at zero.
+    assert_eq!(desk.engine.profit_today(desk.account), Ok(money("-250.00")));
+    desk.engine.end_day();
+    assert_eq!(desk.engine.profit_today(desk.account), Ok(Money::ZERO));
+    let next = desk.market(Buy, 1);
+    assert_eq!(desk.order(next).status, Status::Filled);
+}
+
+#[test]
+fn a_loss_from_trading_costs_stops_the_very_next_order() {
+    let mut desk = with_loss_limit("50.00");
+    desk.market(Buy, 50);
+    let next = desk.market(Buy, 50);
+    desk.assert_rejected(next, "stopped for today");
+}
+
+#[test]
+fn halting_a_stopped_account_cancels_its_exits_too() {
+    let mut desk = with_loss_limit("50.00");
+    let exit = Exit { stop: Some(price("80.00")), ..Exit::default() };
+    let mut request = desk.request(Buy, 50, Pricing::Market, Ioc);
+    request.exit = Some(exit);
+    desk.engine.place(request).unwrap();
+    desk.engine.enforce_loss_limits();
+    desk.engine.halt(desk.account, "").unwrap();
+    assert!(desk.engine.orders(desk.account).all(|order| !order.status.is_open()));
+    let close = desk.market(Sell, 50);
+    desk.assert_rejected(close, "halted");
+    desk.engine.resume(desk.account).unwrap();
+    let close = desk.market(Sell, 50);
+    assert_eq!(desk.order(close).status, Status::Filled);
+}
+
+#[test]
+fn a_loss_limit_can_be_changed_and_has_to_make_sense() {
+    let mut desk = desk();
+    for bad in ["0.00", "-5.00", "99999999999.00"] {
+        let result = desk.engine.set_loss_limit(desk.account, Some(money(bad)));
+        assert!(matches!(result, Err(Error::Invalid(_))), "{bad}");
+    }
+    desk.market(Buy, 100);
+    // It has lost 100.00 already, so a limit below that counts at once.
+    desk.engine.set_loss_limit(desk.account, Some(money("100.01"))).unwrap();
+    assert_eq!(desk.engine.account(1).unwrap().stopped, None);
+    desk.engine.set_loss_limit(desk.account, Some(money("80.00"))).unwrap();
+    assert!(desk.engine.account(1).unwrap().stopped.is_some());
+    desk.engine.end_day();
+    desk.engine.set_loss_limit(desk.account, None).unwrap();
+    assert_eq!(desk.engine.account(1).unwrap().limits.max_daily_loss, None);
+}
+
 // ---- Requests ----
 
 #[test]

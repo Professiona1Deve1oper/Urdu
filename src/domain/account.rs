@@ -16,6 +16,9 @@ pub struct Limits {
     pub price_band_bps: u32,
     /// Whether the account can sell what it does not own.
     pub short_selling: bool,
+    /// Once the account has lost this much in a day, it can only close positions until the next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_daily_loss: Option<Money>,
 }
 
 impl Default for Limits {
@@ -26,6 +29,7 @@ impl Default for Limits {
             max_position: 20_000,
             price_band_bps: 1_000,
             short_selling: true,
+            max_daily_loss: None,
         }
     }
 }
@@ -84,6 +88,8 @@ pub struct Account {
     pub limits: Limits,
     /// Set while trading is halted, with the reason.
     pub halted: Option<String>,
+    /// Set from the moment the daily loss limit is reached until the next day, with the reason.
+    pub stopped: Option<String>,
     pub positions: BTreeMap<String, Position>,
 }
 

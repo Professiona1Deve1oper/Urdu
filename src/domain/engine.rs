@@ -118,6 +118,7 @@ impl Engine {
         if limits.max_order_qty > MAX_ORDER_QTY || limits.max_position > MAX_POSITION {
             return invalid(format!("quantity limits can be at most {MAX_ORDER_QTY}"));
         }
+        validate_loss_limit(limits.max_daily_loss)?;
         let account = self.accounts.len() as AccountId + 1;
         self.record(Event::AccountOpened { account, name: name.to_owned(), deposit, limits });
         Ok(account)
@@ -142,6 +143,60 @@ impl Engine {
             self.record(Event::TradingResumed { account });
         }
         Ok(())
+    }
+
+    /// Sets how much the account can lose in a day, or takes the limit away. If trading was already
+    /// stopped today, it stays stopped: a limit that can be raised in the heat of the moment is
+    /// not a limit.
+    pub fn set_loss_limit(
+        &mut self,
+        account: AccountId,
+        limit: Option<Money>,
+    ) -> Result<(), Error> {
+        validate_loss_limit(limit)?;
+        if self.account(account)?.limits.max_daily_loss != limit {
+            self.record(Event::LossLimitSet { account, limit });
+            self.enforce_loss_limit(account);
+        }
+        Ok(())
+    }
+
+    /// Profit since the end of the last day, with the interest and price changes of the night.
+    pub fn profit_today(&self, account: AccountId) -> Result<Money, Error> {
+        let before = match self.statements(account).last() {
+            Some(statement) => statement.equity,
+            None => self.account(account)?.deposited,
+        };
+        Ok(self.summary(account)?.equity - before)
+    }
+
+    /// Stops the accounts that lost too much today.
+    pub fn enforce_loss_limits(&mut self) {
+        for account in self.accounts.keys().copied().collect::<Vec<_>>() {
+            self.enforce_loss_limit(account);
+        }
+    }
+
+    fn enforce_loss_limit(&mut self, id: AccountId) {
+        let Some(account) = self.accounts.get(&id).filter(|account| account.stopped.is_none())
+        else {
+            return;
+        };
+        let Some(limit) = account.limits.max_daily_loss else {
+            return;
+        };
+        let loss = -self.profit_today(id).expect("the account exists");
+        if loss < limit {
+            return;
+        }
+        self.record(Event::LossLimitReached { account: id, loss, limit });
+        for order in self.open_orders(id) {
+            // Exits only make positions smaller, so they are needed now more than ever.
+            if !self.orders[&order].is_exit() {
+                let reason = "the daily loss limit was reached".into();
+                self.record(Event::OrderCanceled { order, reason, client_order_id: None });
+            }
+        }
     }
 
     // ---- Instruments and market data ----
@@ -224,6 +279,8 @@ impl Engine {
             return Ok((existing, false));
         }
         self.validate(&request)?;
+        // Prices have not moved since the last check, but fees and spreads cost money too.
+        self.enforce_loss_limit(request.account);
 
         let id = self.next_order_id();
         let order = Order::new(id, request.clone());
@@ -335,6 +392,7 @@ impl Engine {
             return conflict("this client_order_id was already used for a different order");
         }
 
+        self.enforce_loss_limit(account);
         let mut after = self.account(account)?.clone();
         for request in &requests {
             self.validate(request)?;
@@ -788,6 +846,7 @@ impl Engine {
             Event::DayStarted { date } => {
                 self.date = *date;
                 self.days.push((recorded.seq, *date));
+                self.accounts.values_mut().for_each(|account| account.stopped = None);
             }
             Event::DayClosed { account, statement } => {
                 self.statements.entry(*account).or_default().push(*statement);
@@ -812,6 +871,7 @@ impl Engine {
                         dividends: Money::ZERO,
                         limits: limits.clone(),
                         halted: None,
+                        stopped: None,
                         positions: BTreeMap::new(),
                     },
                 );
@@ -820,6 +880,13 @@ impl Engine {
                 self.account_mut(*account).halted = Some(reason.clone());
             }
             Event::TradingResumed { account } => self.account_mut(*account).halted = None,
+            Event::LossLimitSet { account, limit } => {
+                self.account_mut(*account).limits.max_daily_loss = *limit;
+            }
+            Event::LossLimitReached { account, loss, limit } => {
+                let reason = format!("it lost {loss}, and the limit for a day is {limit}");
+                self.account_mut(*account).stopped = Some(reason);
+            }
             Event::OrderAccepted { order, request, price } => {
                 let mut new = Order::new(*order, request.clone());
                 (new.placed_at, new.arrival) = (recorded.at, *price);
@@ -1024,6 +1091,15 @@ fn validate_entry(side: Side, entry: Price, exit: Exit) -> Result<(), Error> {
         return invalid(format!("the stop has to be worse than the entry price of {entry}"));
     }
     Ok(())
+}
+
+fn validate_loss_limit(limit: Option<Money>) -> Result<(), Error> {
+    match limit {
+        Some(limit) if limit <= Money::ZERO || limit > MAX_DEPOSIT => {
+            invalid(format!("the daily loss limit must be above 0.00 and at most {MAX_DEPOSIT}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn validate_client_id(id: &str) -> Result<(), Error> {

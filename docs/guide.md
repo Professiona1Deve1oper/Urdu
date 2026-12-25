@@ -128,13 +128,18 @@ value every day, so buyers pay for time and sellers earn it.
 
 1. Buy 100 NOVA and look at **How bad could tomorrow be?** in the risk tab.
 2. Now buy one NOVA put, and look again.
-3. Set stocks to -20 and press **Make it happen**.
+3. Press **Loss limit** at the top and choose 1000.
+4. Set stocks to -20 and press **Make it happen**. Now try to buy something, and then to close what
+   you hold.
 
 **Look for:** the put is insurance, so the bad days get better. Also compare the -20% loss with the
 "99 of 100 days" figure. It is far worse, and that is the known weakness of this measure: it says
 nothing about how bad the last day in 100 gets.
 
-**Read:** `tomorrow` in `src/scenario.rs`.
+The loss limit stops new trades but not the loss itself: the market jumped right past it. It is there to
+stop people who want to win their money back, which is when the biggest mistakes are made.
+
+**Read:** `tomorrow` in `src/scenario.rs`, and `enforce_loss_limit` in `src/domain/engine.rs`.
 
 ## Part 3: The engineering
 
@@ -201,7 +206,8 @@ From easy to hard:
 2. Add a strategy to `STRATEGIES` in `static/app.js`, such as a *collar*: own the shares, buy a put
    below the price and sell a call above it.
 3. Add a stress test to `STRESSES` in `src/scenario.rs`.
-4. Add a limit on how much an account may lose in a day, after which trading halts.
+4. Add a limit on how much an account may lose in a week. The one for a day is in
+   `enforce_loss_limit`, and `statements` has the value of the account at the end of each day.
 5. Write a better trading bot in `src/bot.rs`. The one that is there loses money. After a change, run
    `cargo run --release --example try_bot`, which tests it on 40 simulated markets that are the same
    every time. Prices are random, so losing less is already a success.

@@ -353,6 +353,7 @@ $('chart-table').ontoggle = () => refresh();
 function showAccount(a) {
   show('totals', el('dl', 'totals-row',
     total('Total value', amount(a.equity)),
+    total('Profit today', signed(a.profit_today), trend(a.profit_today)),
     total('Free to use', amount(a.buying_power), trend(a.buying_power) === 'down' ? 'down' : ''),
     total('Margin set aside', amount(a.margin)),
     total('Held for open orders', amount(a.reserved)),
@@ -362,9 +363,12 @@ function showAccount(a) {
     total('Dividends', signed(a.dividends), trend(a.dividends)),
     total('Borrowed', amount(a.borrowed)),
     total('Fees paid', amount(a.fees)),
+    total('Daily loss limit', a.limits.max_daily_loss ? amount(a.limits.max_daily_loss) : 'None'),
   ));
-  $('halted').hidden = !a.halted;
-  $('halted').textContent = a.halted ? `Trading is halted: ${a.halted}` : '';
+  $('loss-limit').dataset.amount = a.limits.max_daily_loss ?? '';
+  $('halted').hidden = !a.halted && !a.stopped;
+  $('halted').textContent = a.halted ? `Trading is halted: ${a.halted}`
+    : a.stopped ? `Trading is stopped for today: ${a.stopped}. You can still close positions.` : '';
   $('halt').textContent = a.halted ? 'Resume trading' : 'Halt trading';
   $('halt').dataset.halted = a.halted ? 'yes' : '';
   const held = a.positions.filter((p) => p.qty !== 0);
@@ -428,6 +432,8 @@ function describe({ event: e }) {
     case 'order_canceled': return `Canceled: ${e.reason}`;
     case 'order_expired': return `Expired: ${e.reason}`;
     case 'account_opened': return `Account opened with ${amount(e.deposit)}`;
+    case 'loss_limit_set': return e.limit ? `Daily loss limit set to ${amount(e.limit)}` : 'Daily loss limit removed';
+    case 'loss_limit_reached': return `Stopped for the day after losing ${amount(e.loss)}. The limit is ${amount(e.limit)}`;
     case 'trading_halted': return `Trading halted: ${e.reason}`;
     case 'trading_resumed': return 'Trading resumed';
     case 'margin_called': return `Margin call: ${amount(e.shortfall)} short, so positions are being closed`;
@@ -611,7 +617,7 @@ $('open-account').onsubmit = async (event) => {
   const form = event.target;
   try {
     const opened = await api('POST', '/accounts', {
-      name: form.name.value.trim(), deposit: form.deposit.value, limits: { short_selling: form.short_selling.value === 'true' },
+      name: form.name.value.trim(), deposit: form.deposit.value, limits: { short_selling: form.short_selling.value === 'true', max_daily_loss: form.max_daily_loss.value || null },
     });
     account = opened.id;
     form.reset();
@@ -629,6 +635,22 @@ const endDays = (days, question) => () => {
 };
 $('end-day').onclick = endDays(1, 'End the day?');
 $('end-week').onclick = endDays(5, 'Skip five business days?');
+$('loss-limit').onclick = () => {
+  $('set-limit').amount.value = $('loss-limit').dataset.amount;
+  $('limit-message').textContent = '';
+  $('limit').showModal();
+};
+$('close-limit').onclick = () => $('limit').close();
+$('set-limit').onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    await api('POST', `/accounts/${account}/loss-limit`, { amount: event.target.amount.value || null });
+    $('limit').close();
+    await refresh();
+  } catch (error) {
+    $('limit-message').textContent = error.message;
+  }
+};
 $('halt').onclick = () => act(() => $('halt').dataset.halted
   ? api('POST', `/accounts/${account}/resume`)
   : api('POST', `/accounts/${account}/halt`, {}));

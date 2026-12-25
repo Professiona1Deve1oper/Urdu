@@ -19,6 +19,10 @@ pub enum Event {
     AccountOpened { account: AccountId, name: String, deposit: Money, limits: Limits },
     TradingHalted { account: AccountId, reason: String },
     TradingResumed { account: AccountId },
+    /// No amount means that there is no limit.
+    LossLimitSet { account: AccountId, limit: Option<Money> },
+    /// The account can only close positions until the next day starts.
+    LossLimitReached { account: AccountId, loss: Money, limit: Money },
 
     /// `price` is what the market offered at that moment.
     OrderAccepted {
@@ -90,6 +94,8 @@ impl Event {
             Event::AccountOpened { account, .. }
             | Event::TradingHalted { account, .. }
             | Event::TradingResumed { account }
+            | Event::LossLimitSet { account, .. }
+            | Event::LossLimitReached { account, .. }
             | Event::MarginCalled { account, .. }
             | Event::PositionSettled { account, .. }
             | Event::PositionExpired { account, .. }

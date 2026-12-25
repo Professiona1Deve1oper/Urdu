@@ -48,7 +48,7 @@
   .up, .buy { color: var(--buy); }
   .down, .sell { color: var(--sell); }
   .empty { padding: 18px 14px; color: var(--quiet); }
-  .totals-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 0; padding: 12px 14px; gap: 12px; }
+  .totals-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 0; padding: 12px 14px; gap: 12px; }
   .totals-row dt { color: var(--quiet); font-size: 13px; }
   .totals-row dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .price { border: 0; padding: 2px 5px; margin: -2px -5px; font-variant-numeric: tabular-nums; }
@@ -134,6 +134,7 @@
   <select id="accounts" aria-label="Account"></select>
   <button id="end-day" title="Settles profits, interest and expiries, then moves to the next business day">End day</button>
   <button id="end-week" title="Ends five business days in a row">Skip a week</button>
+  <button id="loss-limit">Loss limit</button>
   <button id="halt">Halt trading</button>
 </header>
 <p id="halted" role="status" hidden></p>
@@ -294,8 +295,18 @@
     <label>Name<input name="name" maxlength="50" required></label>
     <label>Starting money<input name="deposit" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 10000.00" value="100000" required></label>
     <label class="wide">Rules<select name="short_selling"><option value="true">Can sell short, using margin</option><option value="false">Can only sell what it owns</option></select></label>
+    <label class="wide">Most it can lose in a day (optional)<input name="max_daily_loss" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 2000.00"></label>
     <p id="new-account-message" class="down wide" role="status"></p>
     <div class="buttons wide"><button type="button" id="cancel-account">Cancel</button><button>Open account</button></div>
+  </form>
+</dialog>
+<dialog id="limit" aria-labelledby="limit-title">
+  <h2 id="limit-title">Daily loss limit</h2>
+  <p class="quiet">Once this account has lost this much in a day, its open orders are canceled and it can only close positions until the next day. Take profits and stop losses keep working.</p>
+  <form id="set-limit">
+    <label class="wide">Most it can lose in a day<input name="amount" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 2000.00" placeholder="No limit"></label>
+    <p id="limit-message" class="down wide" role="status"></p>
+    <div class="buttons wide"><button type="button" id="close-limit">Cancel</button><button>Save</button></div>
   </form>
 </dialog>
 <dialog id="details" aria-labelledby="details-title">

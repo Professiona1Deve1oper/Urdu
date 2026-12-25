@@ -118,7 +118,8 @@ impl Bot {
 }
 
 fn trade(engine: &mut Engine, id: AccountId, quote: &Quote, trend: Trend) -> Result<(), Error> {
-    if engine.account(id)?.halted.is_some() {
+    let account = engine.account(id)?;
+    if account.halted.is_some() || account.stopped.is_some() {
         return Ok(());
     }
     if holding(engine, id, &quote.symbol)?.is_none() && trend == Trend::Turned {

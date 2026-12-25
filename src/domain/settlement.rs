@@ -240,6 +240,9 @@ impl Engine {
         if let Some(reason) = &owner.halted {
             return Err(Rejection::Halted(reason.clone()).into());
         }
+        if let Some(reason) = &owner.stopped {
+            return Err(Rejection::Stopped(reason.clone()).into());
+        }
         let value = terms.market_value(qty as i64);
         let cash = value - value.bps(haircut_bps);
         let rate_bps = match direction {

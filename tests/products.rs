@@ -756,6 +756,7 @@ fn the_books_balance_across_all_products() {
         "coupon_paid",
         "dividend_paid",
         "interest_paid",
+        "loss_limit_reached",
         "margin_called",
         "order_filled",
         "order_triggered",
@@ -775,8 +776,12 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     fastrand::seed(seed);
     // Small accounts run into margin calls, and large ones hold more kinds of positions.
     let mut desk = full_market(["100000", "300000", "1000000"][seed as usize % 3]);
+    if seed % 4 == 3 {
+        desk.engine.set_loss_limit(desk.account, Some(money("4000"))).unwrap();
+    }
     let mut journal = desk.engine.take_unsaved();
     for step in 0..800 {
+        let before = desk.engine.account(desk.account).unwrap().clone();
         desk.engine.set_time(step);
         let listed: Vec<(Instrument, Quote)> = desk
             .engine
@@ -838,6 +843,13 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
         for (symbol, position) in &summary.account.positions {
             assert!(position.qty == 0 || desk.engine.is_listed(symbol), "{symbol}");
             assert!(position.qty != 0 || position.cost == Money::ZERO, "{symbol}");
+        }
+        // A stopped account only gets smaller. It is still stopped, so this is the same day.
+        if before.stopped.is_some() && summary.account.stopped.is_some() {
+            for (symbol, position) in &summary.account.positions {
+                let (now, was) = (position.qty, before.position_qty(symbol));
+                assert!(now == 0 || now.signum() == was.signum() && now.abs() <= was.abs());
+            }
         }
         for repo in desk.engine.repos(desk.account) {
             let held = summary.account.position_qty(&repo.symbol);

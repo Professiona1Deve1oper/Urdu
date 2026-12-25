@@ -625,6 +625,7 @@ fn publish(engine: &mut Engine, view: &View) {
         engine.update_quote(quote).expect("simulated prices are valid");
     }
     engine.enforce_margin();
+    engine.enforce_loss_limits();
 }
 
 fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {

@@ -16,6 +16,10 @@ const FREE_TICKS: i64 = 10;
 pub enum Rejection {
     #[error("trading is halted on this account: {0}")]
     Halted(String),
+    #[error(
+        "trading is stopped for today: {0}. Only orders that close a position at once are allowed"
+    )]
+    Stopped(String),
     #[error("quantity {qty} is over the order limit of {limit}")]
     OrderQty { qty: Qty, limit: Qty },
     #[error("order value {value} is over the limit of {limit}")]
@@ -75,6 +79,11 @@ pub(super) fn check(
 
     if let Some(reason) = &account.halted {
         return Err(Rejection::Halted(reason.clone()));
+    }
+    if let Some(reason) = &account.stopped
+        && !closes_at_once(account, order, qty)
+    {
+        return Err(Rejection::Stopped(reason.clone()));
     }
     if qty > limits.max_order_qty {
         return Err(Rejection::OrderQty { qty, limit: limits.max_order_qty });
@@ -137,6 +146,13 @@ pub(super) fn check(
         return Err(Rejection::Funds { needed: available - after, available });
     }
     Ok(())
+}
+
+/// An order that waits could fill after something else closed the position, and open a new one.
+/// Exits cannot do that, because they shrink with the position.
+fn closes_at_once(account: &Account, order: &Order, qty: Qty) -> bool {
+    let held = account.position_qty(&order.request.symbol) * -order.request.side.sign();
+    order.is_exit() || !order.request.time_in_force.can_rest() && qty as i64 <= held
 }
 
 /// Only the dangerous direction counts: paying far too much, or selling far too cheaply.
