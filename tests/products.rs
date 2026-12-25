@@ -2,12 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use urdu::{
-    domain::*,
-    market::{self, View},
-    scenario::Portfolio,
-    strategy,
-};
+use urdu::{domain::*, market, scenario::Portfolio, strategy};
 
 use OptionKind::{Call, Put};
 use Side::{Buy, Sell};
