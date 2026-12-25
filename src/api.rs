@@ -542,7 +542,12 @@ async fn amend(
     body: Body<AmendOrder>,
 ) -> ApiResult<Json<OrderView>> {
     let (Path(id), Json(body)) = (id?, body?);
-    let change = Amendment { qty: body.qty, limit: body.limit_price, stop: body.stop_price };
+    let change = Amendment {
+        qty: body.qty,
+        limit: body.limit_price,
+        stop: body.stop_price,
+        client_order_id: None,
+    };
     let order = desk
         .call(move |engine| {
             engine.amend(id, change)?;

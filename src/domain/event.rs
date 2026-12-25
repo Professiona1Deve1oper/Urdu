@@ -28,14 +28,26 @@ pub enum Event {
         price: Option<Price>,
     },
     OrderRejected { order: OrderId, request: OrderRequest, reason: String },
-    OrderAmended { order: OrderId, qty: Qty, pricing: Pricing },
+    /// A program can give a change a reference of its own, like it does for an order.
+    OrderAmended {
+        order: OrderId,
+        qty: Qty,
+        pricing: Pricing,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_order_id: Option<String>,
+    },
     /// The market price reached the order's stop price.
     OrderTriggered { order: OrderId, price: Price },
     /// A trailing stop followed the market.
     StopMoved { order: OrderId, stop: Price },
     /// `accrued` is the bond interest that the buyer pays to the seller.
     OrderFilled { order: OrderId, qty: Qty, price: Price, fee: Money, accrued: Money },
-    OrderCanceled { order: OrderId, reason: String },
+    OrderCanceled {
+        order: OrderId,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_order_id: Option<String>,
+    },
     OrderExpired { order: OrderId, reason: String },
 
     /// Losses came too close to the money set aside, so positions on margin are being closed.

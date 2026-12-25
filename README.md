@@ -1,8 +1,8 @@
 # Urdu
 
 An order management system for **paper trading** in stocks, options, futures, bonds, swaps,
-currencies and repos, written in Rust with Axum. The money is simulated, the companies are made up, and nothing
-connects to a real broker or market.
+currencies and repos, written in Rust with Axum. The money is simulated, the companies are made up,
+and nothing connects to a real broker or market.
 
 ## Run it
 
@@ -16,11 +16,12 @@ Then open <http://localhost:8080>. You start with one account holding 1,000,000.
 | Setting | Default | |
 |---|---|---|
 | `URDU_ADDRESS` | `127.0.0.1:8080` | Where the server listens |
+| `URDU_FIX_ADDRESS` | `127.0.0.1:9878` | Where programs connect with FIX |
 | `URDU_DATABASE` | `data/urdu.db` | Where the data is kept |
 
 There are no logins, so keep it on your own computer. Anyone who can reach the server can trade.
 
-New to this? The [learning guide](docs/guide.md) has eleven short lessons to try, with the code behind
+New to this? The [learning guide](docs/guide.md) has twelve short lessons to try, with the code behind
 each one.
 
 ## The products
@@ -202,6 +203,39 @@ Sending the same `client_order_id` again returns the first order instead of plac
 it is safe to retry. An order that fails a risk check is still recorded: it comes back with the status
 `rejected` and the reason.
 
+## FIX
+
+Banks and brokers send each other orders in a format called FIX. Programs that speak version 4.4 can
+trade here too. To try it from a second terminal, while the server is running:
+
+```bash
+cargo run --example fix_client
+```
+
+It shows every message, and says in words what each answer means. For a program of your own, these are
+the settings to connect with:
+
+| | |
+|---|---|
+| Address | `127.0.0.1`, port `9878` |
+| Version (`BeginString`) | `FIX.4.4` |
+| Your name (`SenderCompID`) | `ACCOUNT-1` for account 1, and so on |
+| Our name (`TargetCompID`) | `URDU` |
+
+| You send | You get |
+|---|---|
+| `D` New order | `8` for everything that happens to it |
+| `G` Change an order, `F` cancel it | `8`, or `9` if it is not possible |
+| `H` Ask how an order stands | `8` |
+| `V` Follow prices | `W` whenever a price changes, or `Y` if it is not possible |
+
+- Order types are market, limit, stop and stop limit. A market order marked as a day order counts as
+  "immediate or cancel", because it never waits.
+- Reports cover all orders of the account, also those from the trading screen.
+- Fills that happen while a program is away are reported when it logs in again.
+- Both sides number their messages. If one gets lost, the other side notices the gap and asks for it.
+- An account can be connected once at a time. There are no passwords, so keep the address private.
+
 ## How it works
 
 - `src/domain` holds the business rules, with no web, database or clock code. Good places to start
@@ -212,6 +246,8 @@ it is safe to retry. An order that fails a risk check is still recorded: it come
 - `src/desk.rs` runs the engine on one thread, so two orders can never spend the same cash.
 - `src/journal.rs` saves every event in SQLite. No order is confirmed before it is on disk, and
   replaying the events at startup rebuilds everything.
+- `src/fix.rs` and `src/fix` let other programs trade with FIX. Reports are made from the saved events,
+  so none can get lost.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
   options earn, `src/performance.rs` looks back at each day, and `src/export.rs` writes the files for

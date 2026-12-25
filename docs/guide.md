@@ -1,6 +1,6 @@
 # Learn from Urdu
 
-Eleven short lessons. Each has something to try on the trading screen, what to look for, and the code
+Twelve short lessons. Each has something to try on the trading screen, what to look for, and the code
 behind it. They build on each other, but you can stop anywhere. Start the app first:
 
 ```bash
@@ -155,7 +155,30 @@ can always explain how an account got to where it is.
 `src/desk.rs`, which is short. One thread handles all orders, so two of them can never spend the same
 money, and nobody gets an answer before the events are on disk.
 
-### 11. Break it on purpose
+### 11. Orders from another program
+
+Banks and brokers send orders to each other as FIX messages. Each message is a list of numbered
+fields: 55 is the symbol, 54 is the side, and 38 the quantity.
+
+1. Keep the server running, and start the FIX client in a second terminal:
+
+```bash
+cargo run --example fix_client
+```
+
+2. Type `buy 10 NOVA` and find those three fields in the message it sent.
+3. Buy something on the trading screen. The client hears about that as well.
+4. Type `sell 5 NOVA 195.00`, which has to wait for its price, and then `quit`. Cancel that order on
+   the trading screen, and start the client again.
+
+**Look for:** the cancel that happened while the client was away arrives right after the login. A fill
+would, too. Field 34
+counts the messages, so if one gets lost, the next one leaves a gap and the receiver asks for it.
+
+**Read:** `receive` in `src/fix/session.rs` for the counting, and `reports` in `src/fix/orders.rs`,
+which turns saved events into messages.
+
+### 12. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.

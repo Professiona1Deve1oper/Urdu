@@ -694,6 +694,7 @@ fn the_books_always_balance() {
                             qty: Some(random.u64(1..=80)),
                             limit: random.bool().then_some(at),
                             stop: random.bool().then_some(at),
+                            client_order_id: None,
                         },
                     );
                 }

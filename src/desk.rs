@@ -9,7 +9,7 @@ use std::{
 };
 
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     domain::{Engine, Quote},
@@ -25,6 +25,7 @@ type Job = Box<dyn FnOnce(&mut Engine) -> Reply + Send>;
 #[derive(Clone)]
 pub struct Desk {
     jobs: mpsc::Sender<Job>,
+    changes: watch::Receiver<()>,
 }
 
 /// The engine stopped because it could not save. Restarting recovers from the journal.
@@ -52,8 +53,15 @@ impl Desk {
             }
         }
         let (jobs, inbox) = mpsc::channel(QUEUE);
-        thread::spawn(move || run(engine, journal, inbox));
-        Ok(Desk { jobs })
+        let (saved, changes) = watch::channel(());
+        thread::spawn(move || run(engine, journal, inbox, saved));
+        Ok(Desk { jobs, changes })
+    }
+
+    /// Tells when something was saved: an event or a new quote. It says no more than that, so
+    /// whoever listens has to look what is new. It ends when the engine stops.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.clone()
     }
 
     pub async fn call<T: Send + 'static>(
@@ -73,7 +81,12 @@ impl Desk {
     }
 }
 
-fn run(mut engine: Engine, mut journal: Journal, mut inbox: mpsc::Receiver<Job>) {
+fn run(
+    mut engine: Engine,
+    mut journal: Journal,
+    mut inbox: mpsc::Receiver<Job>,
+    saved: watch::Sender<()>,
+) {
     let mut saved_quotes: Vec<Quote> = engine.quotes().cloned().collect();
     while let Some(first) = inbox.blocking_recv() {
         engine.set_time(now());
@@ -93,6 +106,7 @@ fn run(mut engine: Engine, mut journal: Journal, mut inbox: mpsc::Receiver<Job>)
                 return;
             }
             saved_quotes = quotes;
+            saved.send_replace(());
         }
         for reply in replies {
             reply();

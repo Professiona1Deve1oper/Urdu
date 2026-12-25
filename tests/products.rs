@@ -1,8 +1,8 @@
 //! Short selling, futures, options, bonds, currencies, repos and the end of a day.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use urdu::{domain::*, market, scenario::Portfolio, strategy};
+use urdu::{domain::*, fix::orders, market, scenario::Portfolio, strategy};
 
 use OptionKind::{Call, Put};
 use Side::{Buy, Sell};
@@ -851,5 +851,45 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     assert!(replayed.repos(desk.account).eq(desk.engine.repos(desk.account)));
     assert_eq!(replayed.date(), desk.engine.date());
     assert_eq!(replayed.statements(desk.account), desk.engine.statements(desk.account));
+    reports_agree_with_the_orders(&desk);
     kinds
+}
+
+/// Whoever adds up the FIX reports has to end up with the same orders.
+fn reports_agree_with_the_orders(desk: &Desk) {
+    let (reports, _) = orders::reports(&desk.engine, desk.account, 0, usize::MAX);
+    let (mut pieces, mut after) = (Vec::new(), 0);
+    while after < desk.engine.last_event() {
+        let (piece, up_to) = orders::reports(&desk.engine, desk.account, after, 7);
+        pieces.extend(piece);
+        after = up_to;
+    }
+    assert!(pieces == reports, "asking in pieces gives the same reports");
+
+    let mut last = BTreeMap::new();
+    let mut filled: BTreeMap<u64, u64> = BTreeMap::new();
+    for report in &reports {
+        let order = report.number(37).unwrap();
+        *filled.entry(order).or_default() += report.number(32).unwrap_or(0);
+        assert_eq!(report.number(14), filled.get(&order).copied());
+        last.insert(order, report);
+    }
+    assert_eq!(last.len(), desk.engine.orders(desk.account).len());
+    for order in desk.engine.orders(desk.account) {
+        let report = last[&order.id];
+        let is_open = order.status.is_open();
+        assert_eq!(report.number(14), Some(order.filled));
+        assert_eq!(report.number(38), Some(order.qty));
+        assert_eq!(report.number(151), Some(if is_open { order.remaining() } else { 0 }));
+        assert_eq!(report.get(99), order.stop.map(|stop| stop.to_string()).as_deref());
+        let status = match order.status {
+            Status::New => "0",
+            Status::PartiallyFilled => "1",
+            Status::Filled => "2",
+            Status::Canceled => "4",
+            Status::Expired => "C",
+            Status::Rejected => "8",
+        };
+        assert_eq!(report.get(39), Some(status));
+    }
 }

@@ -9,13 +9,15 @@
 //! * [`strategy`] shows what options and shares earn together.
 //! * [`export`] writes files for spreadsheets.
 //! * [`bot`] is an optional trading bot with an account of its own.
-//! * [`api`] is the HTTP interface.
+//! * [`api`] is the HTTP interface, for the trading screen and simple programs.
+//! * [`fix`] is the interface for trading programs, in the format that banks and brokers use.
 
 pub mod api;
 pub mod bot;
 pub mod desk;
 pub mod domain;
 pub mod export;
+pub mod fix;
 pub mod journal;
 pub mod market;
 pub mod performance;

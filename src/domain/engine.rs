@@ -38,12 +38,14 @@ pub enum Error {
 }
 
 /// Changes to a working order. Anything left out stays as it is.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Amendment {
     /// The new total quantity, including what is already filled.
     pub qty: Option<Qty>,
     pub limit: Option<Price>,
     pub stop: Option<Price>,
+    /// The client's own reference for this change. Later changes can refer to the order by it.
+    pub client_order_id: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -64,7 +66,10 @@ pub struct Engine {
     history: HashMap<OrderId, Vec<Recorded>>,
     activity: HashMap<AccountId, Vec<Recorded>>,
     statements: HashMap<AccountId, Vec<Statement>>,
+    /// Includes the references of changes to an order.
     by_client_id: HashMap<(AccountId, String), OrderId>,
+    /// For each account: the events about its orders, by number.
+    order_events: HashMap<AccountId, Vec<(u64, OrderId)>>,
     by_account: HashMap<AccountId, Vec<OrderId>>,
     open_by_account: HashMap<AccountId, BTreeSet<OrderId>>,
     open_by_symbol: HashMap<String, BTreeSet<OrderId>>,
@@ -247,10 +252,7 @@ impl Engine {
     }
 
     fn validate(&self, request: &OrderRequest) -> Result<(), Error> {
-        let id = &request.client_order_id;
-        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_graphic()) {
-            return invalid("client_order_id must be 1 to 64 letters, digits or symbols");
-        }
+        validate_client_id(&request.client_order_id)?;
         if request.qty == 0 {
             return invalid("the quantity must be at least 1");
         }
@@ -367,9 +369,46 @@ impl Engine {
     }
 
     pub fn cancel(&mut self, id: OrderId) -> Result<(), Error> {
-        self.open_order(id)?;
-        self.record(Event::OrderCanceled { order: id, reason: "canceled by the trader".into() });
+        self.cancel_as(id, None)
+    }
+
+    /// Cancels an order, with the client's own reference for the request.
+    pub fn cancel_as(&mut self, id: OrderId, client_id: Option<String>) -> Result<(), Error> {
+        let account = self.open_order(id)?.request.account;
+        self.check_unused(account, client_id.as_deref())?;
+        self.record(Event::OrderCanceled {
+            order: id,
+            reason: "canceled by the trader".into(),
+            client_order_id: client_id,
+        });
         Ok(())
+    }
+
+    fn check_unused(&self, account: AccountId, client_id: Option<&str>) -> Result<(), Error> {
+        let Some(id) = client_id else {
+            return Ok(());
+        };
+        validate_client_id(id)?;
+        match self.order_by_client_id(account, id) {
+            Some(_) => conflict("this client_order_id was already used"),
+            None => Ok(()),
+        }
+    }
+
+    /// Finds an order by the client's reference for it, or for one of its changes.
+    pub fn order_by_client_id(&self, account: AccountId, client_id: &str) -> Option<OrderId> {
+        self.by_client_id.get(&(account, client_id.to_owned())).copied()
+    }
+
+    /// The events about an account's orders that came after event `after`: their numbers and orders.
+    pub fn order_events(&self, account: AccountId, after: u64) -> &[(u64, OrderId)] {
+        let events = self.order_events.get(&account).map_or(&[][..], Vec::as_slice);
+        &events[events.partition_point(|(seq, _)| *seq <= after)..]
+    }
+
+    /// The number of the latest event.
+    pub fn last_event(&self) -> u64 {
+        self.seq
     }
 
     /// Changes a working order. It has to pass risk again; if it fails, the order stays exactly
@@ -396,7 +435,9 @@ impl Engine {
             }
             Pricing::Market => Pricing::Market,
         };
-        if (qty, pricing) == (order.qty, order.pricing) {
+        self.check_unused(order.request.account, change.client_order_id.as_deref())?;
+        // Whoever gave the change a reference waits to hear about it, even if nothing changes.
+        if (qty, pricing) == (order.qty, order.pricing) && change.client_order_id.is_none() {
             return Ok(());
         }
         if qty <= order.filled {
@@ -409,7 +450,8 @@ impl Engine {
         validate_pricing(&self.instruments[&order.request.symbol], order.request.side, pricing)?;
         self.check(order, qty, pricing)?;
 
-        self.record(Event::OrderAmended { order: id, qty, pricing });
+        let client_order_id = change.client_order_id;
+        self.record(Event::OrderAmended { order: id, qty, pricing, client_order_id });
         self.trade(id);
         Ok(())
     }
@@ -476,7 +518,11 @@ impl Engine {
                 (true, TimeInForce::Fok) => "not enough on offer to fill it completely",
                 (true, _) => "nothing more on offer at this price",
             };
-            self.record(Event::OrderCanceled { order: id, reason: reason.into() });
+            self.record(Event::OrderCanceled {
+                order: id,
+                reason: reason.into(),
+                client_order_id: None,
+            });
         }
     }
 
@@ -528,7 +574,7 @@ impl Engine {
         let placed = open.map(|id| &self.orders[id]).find(|o| o.request.parent == Some(id));
         if let Some(Order { id, qty, pricing, .. }) = placed {
             let (order, qty, pricing) = (*id, qty + filled, *pricing);
-            self.record(Event::OrderAmended { order, qty, pricing });
+            self.record(Event::OrderAmended { order, qty, pricing, client_order_id: None });
             return;
         }
         let request = OrderRequest {
@@ -563,7 +609,7 @@ impl Engine {
             let closes = held.signum() == -order.request.side.sign();
             if order.is_exit() && order.request.symbol == symbol && !closes {
                 let reason = "there is no position left to close".into();
-                self.record(Event::OrderCanceled { order: id, reason });
+                self.record(Event::OrderCanceled { order: id, reason, client_order_id: None });
             }
         }
     }
@@ -574,7 +620,11 @@ impl Engine {
 
     pub(super) fn cancel_all(&mut self, account: AccountId, reason: &str) {
         for order in self.open_orders(account) {
-            self.record(Event::OrderCanceled { order, reason: reason.into() });
+            self.record(Event::OrderCanceled {
+                order,
+                reason: reason.into(),
+                client_order_id: None,
+            });
         }
     }
 
@@ -783,7 +833,8 @@ impl Engine {
                 self.add_order(Order::new(*order, request.clone()), recorded.seq);
                 self.close(*order, Status::Rejected, reason);
             }
-            Event::OrderAmended { order, qty, pricing } => {
+            Event::OrderAmended { order, qty, pricing, client_order_id } => {
+                self.add_client_id(*order, client_order_id.as_ref());
                 let order = self.order_mut(*order);
                 // Asking for less keeps the place in the queue; a new price or a larger quantity
                 // does not.
@@ -826,7 +877,10 @@ impl Engine {
                     self.close(*id, Status::Filled, "");
                 }
             }
-            Event::OrderCanceled { order, reason } => self.close(*order, Status::Canceled, reason),
+            Event::OrderCanceled { order, reason, client_order_id } => {
+                self.add_client_id(*order, client_order_id.as_ref());
+                self.close(*order, Status::Canceled, reason);
+            }
             Event::OrderExpired { order, reason } => self.close(*order, Status::Expired, reason),
             Event::MarginCalled { .. } => {}
             Event::PositionSettled { account, symbol, price } => {
@@ -870,6 +924,8 @@ impl Engine {
         }
         if let Some(order) = recorded.event.order() {
             self.history.entry(order).or_default().push(recorded.clone());
+            let account = self.orders[&order].request.account;
+            self.order_events.entry(account).or_default().push((recorded.seq, order));
         }
         if let Some(account) = recorded.event.account() {
             self.activity.entry(account).or_default().push(recorded.clone());
@@ -881,6 +937,13 @@ impl Engine {
         let account = self.accounts.get_mut(&account).expect(UNKNOWN);
         let position = account.positions.entry(symbol.to_owned()).or_default();
         account.cash += position.trade(instrument, side, qty, price);
+    }
+
+    fn add_client_id(&mut self, order: OrderId, client_id: Option<&String>) {
+        if let Some(client_id) = client_id {
+            let account = self.orders[&order].request.account;
+            self.by_client_id.insert((account, client_id.clone()), order);
+        }
     }
 
     fn add_order(&mut self, mut order: Order, priority: u64) {
@@ -959,6 +1022,13 @@ fn validate_entry(side: Side, entry: Price, exit: Exit) -> Result<(), Error> {
     }
     if exit.stop.is_some_and(|stop| gain(stop) >= 0) {
         return invalid(format!("the stop has to be worse than the entry price of {entry}"));
+    }
+    Ok(())
+}
+
+fn validate_client_id(id: &str) -> Result<(), Error> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_graphic()) {
+        return invalid("client_order_id must be 1 to 64 letters, digits or symbols");
     }
     Ok(())
 }
