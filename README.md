@@ -57,7 +57,7 @@ is limited to 3 times what the account is worth.
 
 **The calendar.** The first day is 4 January 2027, and a day lasts until you press **End day**. Then
 day orders expire, futures and currencies pay their profit or loss in cash, expired contracts pay out,
-coupons are paid, repos end, and the date moves to the next business day. New contracts replace
+coupons and interest on cash are paid, repos end, and the date moves to the next business day. New contracts replace
 expired ones. Prices also move overnight, so a day can start with a jump. The performance tab shows
 how the account has done day by day.
 
@@ -119,6 +119,9 @@ canceled and its positions on margin are closed.
 A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
 an option covered by a bought one with the same expiry needs only what the pair can lose.
 
+**Interest.** Cash earns the 3-month rate less 0.5% a year, and debt costs that rate plus 1.5%. Money from
+shares you sold short earns nothing.
+
 **Accounts.** Profit uses average cost. Fees are 0.05% for stocks and company bonds, 0.65 for an
 option contract, 1.50 for a future and 0.03 for a currency lot. Government bonds are free to trade.
 An account can be opened with `"limits": {"short_selling": false}` so it can only sell what it owns.
@@ -146,7 +149,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts`, `POST /api/accounts` | List or open accounts |
 | `GET /api/accounts/{id}` | Cash, profit and positions |
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
-| `GET /api/accounts/{id}/activity` | Settlements, coupons, dividends, repos and margin calls, newest first |
+| `GET /api/accounts/{id}/activity` | Settlements, interest, coupons, dividends, repos and margin calls, newest first |
 | `GET /api/accounts/{id}/performance` | The value at the end of each day, with the best and worst days |
 | `GET /api/accounts/{id}/trades.csv`, `.../days.csv` | All trades or days as a file for a spreadsheet |
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |

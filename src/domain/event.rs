@@ -44,6 +44,8 @@ pub enum Event {
     PositionSettled { account: AccountId, symbol: String, price: Price },
     /// The instrument ended, and the position was paid out at its final price.
     PositionExpired { account: AccountId, symbol: String, price: Price },
+    /// On cash that was left overnight. Negative if the account owed money instead.
+    InterestPaid { account: AccountId, amount: Money },
     CouponPaid { account: AccountId, symbol: String, amount: Money },
     /// Negative for a short position, which owes the dividend.
     DividendPaid { account: AccountId, symbol: String, amount: Money },
@@ -77,6 +79,7 @@ impl Event {
             | Event::MarginCalled { account, .. }
             | Event::PositionSettled { account, .. }
             | Event::PositionExpired { account, .. }
+            | Event::InterestPaid { account, .. }
             | Event::CouponPaid { account, .. }
             | Event::DividendPaid { account, .. }
             | Event::RepoClosed { account, .. } => Some(*account),

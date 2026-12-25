@@ -299,7 +299,9 @@ async fn repos_risk_and_the_calendar_work_over_http() {
     assert_eq!(performance["days"][0]["date"], "2027-01-04");
     assert!(performance["volatility"].is_number());
     let activity = get(&app, "/api/accounts/1/activity").await;
-    assert_eq!(activity[0]["event"]["type"], "repo_closed");
+    let mut types = activity.as_array().unwrap().iter().map(|entry| &entry["event"]["type"]);
+    assert_eq!(types.next().unwrap(), "interest_paid", "the newest comes first");
+    assert!(types.any(|kind| kind == "repo_closed"), "{activity}");
 
     // The bonds were bought on the first day, although nine days have passed.
     let trades = download(&app, "/api/accounts/1/trades.csv").await;

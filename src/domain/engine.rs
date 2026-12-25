@@ -844,7 +844,7 @@ impl Engine {
                 let side = if qty > 0 { Side::Sell } else { Side::Buy };
                 self.settle(*account, symbol, side, qty.unsigned_abs(), *price);
             }
-            Event::CouponPaid { account, amount, .. } => {
+            Event::InterestPaid { account, amount } | Event::CouponPaid { account, amount, .. } => {
                 let account = self.account_mut(*account);
                 account.cash += *amount;
                 account.interest += *amount;

@@ -7,6 +7,9 @@ use super::{
 };
 
 /// An account is closed out when it has lost this share of its margin, in basis points.
+/// How much less than the market rate cash earns, and how much more debt costs.
+const DEPOSIT_DISCOUNT_BPS: i64 = 50;
+const LOAN_MARKUP_BPS: i64 = 150;
 const MARGIN_CALL_BPS: u32 = 2_500;
 /// Borrowers pay this much over the middle repo rate, and lenders get this much less.
 const REPO_SPREAD_BPS: u32 = 5;
@@ -67,6 +70,12 @@ impl Engine {
         let next = today.next_business_day();
         self.record(Event::DayStarted { date: next });
 
+        for account in self.account_ids() {
+            let amount = self.cash_interest(account, today.days_until(next) as Qty);
+            if amount != Money::ZERO {
+                self.record(Event::InterestPaid { account, amount });
+            }
+        }
         for (account, symbol) in self.holdings(is_bond) {
             let bond = &self.instruments[&symbol];
             let amount = bond.coupon().times(self.accounts[&account].position_qty(&symbol));
@@ -100,6 +109,33 @@ impl Engine {
             self.record(Event::DividendPaid { account, symbol, amount });
         }
         Ok(())
+    }
+
+    /// Cash earns a little less than the shortest rate of the yield curve, and debt costs more.
+    /// Money from shares sold short does not count, because it secures the borrowed shares.
+    fn cash_interest(&self, account: AccountId, days: Qty) -> Money {
+        let Some(point) = self.rates.curve.first() else {
+            return Money::ZERO;
+        };
+        let account = &self.accounts[&account];
+        let secured: Money = account
+            .positions
+            .iter()
+            .filter(|(_, position)| position.qty < 0)
+            .filter_map(|(symbol, position)| {
+                let instrument = &self.instruments[symbol];
+                let price = self.quotes.get(symbol)?.ask;
+                (instrument.product == Product::Stock)
+                    .then(|| instrument.value(price, -position.qty))
+            })
+            .sum();
+        let base = account.cash - secured;
+        let rate_bps = (point.rate * 100.0).round() as i64;
+        let (bps, sign) = match base >= Money::ZERO {
+            true => (rate_bps - DEPOSIT_DISCOUNT_BPS, 1),
+            false => (rate_bps + LOAN_MARKUP_BPS, -1),
+        };
+        base.abs().prorate(bps.max(0) as Qty * days, 10_000 * 360).times(sign)
     }
 
     fn account_ids(&self) -> Vec<AccountId> {

@@ -420,6 +420,7 @@ function describe({ event: e }) {
     case 'margin_called': return `Margin call: ${amount(e.shortfall)} short, so positions on margin are being closed`;
     case 'position_settled': return `${e.symbol} settled for the day at ${e.price}`;
     case 'position_expired': return `${e.symbol} ended and was paid out at ${e.price}`;
+    case 'interest_paid': return `Interest on your cash: ${signed(e.amount)}`;
     case 'coupon_paid': return `${e.symbol} paid ${amount(e.amount)} interest`;
     case 'dividend_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'dividend owed on your short position' : 'paid a dividend'}: ${signed(e.amount)}`;
     case 'repo_opened': return `Repo #${e.repo.id}: ${e.repo.direction === 'borrow' ? 'borrowed' : 'lent'} ${amount(e.repo.cash)} until ${day(e.repo.end)} against ${shares(e.repo.qty)} ${e.repo.symbol}`;

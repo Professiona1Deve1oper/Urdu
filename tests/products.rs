@@ -173,6 +173,28 @@ fn dividends_go_to_holders_and_are_owed_by_short_sellers() {
 }
 
 #[test]
+fn idle_cash_earns_interest_but_money_from_short_sales_does_not() {
+    let mut desk = desk();
+    desk.stock();
+    desk.engine.update_rates(Rates {
+        curve: vec![CurvePoint { years: 0.25, rate: 4.1 }],
+        repo: Vec::new(),
+    });
+    let cash = desk.cash();
+    let interest = cash.prorate(360, 10_000 * 360);
+    desk.engine.end_day();
+    assert_eq!(desk.cash(), cash + interest, "3.6% a year is 0.01% a day");
+    assert_eq!(desk.summary().interest, interest);
+
+    desk.trade("NOVA", Sell, 100);
+    let ask = desk.engine.quote("NOVA").unwrap().ask;
+    let secured = desk.engine.instrument("NOVA").unwrap().value(ask, 100);
+    let cash = desk.cash();
+    desk.engine.end_day();
+    assert_eq!(desk.cash(), cash + (cash - secured).prorate(360, 10_000 * 360));
+}
+
+#[test]
 fn a_dividend_moves_value_from_the_share_to_cash() {
     fastrand::seed(1);
     let mut desk = full_market("1000000");
@@ -590,6 +612,7 @@ fn the_books_balance_across_all_products() {
     for kind in [
         "coupon_paid",
         "dividend_paid",
+        "interest_paid",
         "margin_called",
         "order_filled",
         "order_triggered",
