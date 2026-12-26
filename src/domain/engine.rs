@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use thiserror::Error;
 
 use super::{
-    Account, AccountId, Date, Event, Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest,
-    Period, Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo,
-    RepoId, Side, Statement, Status, Stop, TimeInForce,
+    Account, AccountId, Alert, AlertId, Date, Event, Exit, Instrument, Limits, Money, Order,
+    OrderId, OrderRequest, Period, Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded,
+    Rejection, Repo, RepoId, Side, Statement, Status, Stop, TimeInForce,
     auction::CrowdOrder,
     book::{Books, How, Offer},
     margin::{Pending, Terms},
@@ -70,6 +70,10 @@ pub struct Engine {
     pub(super) closes: HashMap<String, (Date, Price)>,
     /// Of each stock: the number of the event, the day, and what one share became.
     pub(super) splits: HashMap<String, Vec<(u64, Date, u32)>>,
+    pub(super) alerts: BTreeMap<AlertId, Alert>,
+    pub(super) alert_count: u64,
+    /// The alerts that have not gone off yet, by symbol.
+    pub(super) watched: HashMap<String, BTreeSet<AlertId>>,
     pub(super) rates: Rates,
     pub(super) orders: BTreeMap<OrderId, Order>,
     history: HashMap<OrderId, Vec<Recorded>>,
@@ -299,6 +303,7 @@ impl Engine {
         {
             return invalid("a quote needs 0 < bid < ask, both on the tick");
         }
+        self.check_alerts(&quote);
         let open = |engine: &Engine| -> Vec<OrderId> {
             engine.open_by_symbol.get(&quote.symbol).into_iter().flatten().copied().collect()
         };
@@ -1226,6 +1231,28 @@ impl Engine {
                 let account = self.account_mut(*account);
                 account.cash += *amount;
                 account.dividends += *amount;
+            }
+            Event::AlertSet { alert, account, symbol, price, rises } => {
+                let (id, symbol) = (*alert, symbol.clone());
+                let (account, price, rises) = (*account, *price, *rises);
+                let alert = Alert { id, account, symbol, price, rises, reached_at: None };
+                self.alerts.insert(id, alert);
+                self.alert_count = id;
+                self.watch(id, true);
+            }
+            Event::AlertReached { alert: id, .. } => {
+                self.watch(*id, false);
+                self.alerts.get_mut(id).expect(UNKNOWN).reached_at = Some(recorded.at);
+            }
+            Event::AlertRemoved { alert: id, .. } => {
+                self.watch(*id, false);
+                self.alerts.remove(id);
+            }
+            Event::AlertSplit { alert: id, symbol, price, .. } => {
+                self.watch(*id, false);
+                let alert = self.alerts.get_mut(id).expect(UNKNOWN);
+                (alert.symbol, alert.price) = (symbol.clone(), *price);
+                self.watch(*id, true);
             }
             Event::RepoOpened { repo } => {
                 self.repo_count += 1;

@@ -151,7 +151,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Changes all open orders and positions in a product, which can get a new symbol.
+    /// Changes all open orders, alerts and positions in a product, which can get a new symbol.
     fn split_holdings(&mut self, symbol: &str, to: &str, into: u32) {
         let tick = self.instruments[symbol].tick;
         for id in self.open_in(symbol) {
@@ -167,6 +167,7 @@ impl Engine {
             let symbol = to.to_owned();
             self.record(Event::OrderSplit { order: id, into, symbol, pricing, exit });
         }
+        self.split_alerts(symbol, to, into);
         for (account, symbol) in self.holdings(|instrument| instrument.symbol == symbol) {
             self.record(Event::PositionSplit { account, symbol, into, to: to.to_owned() });
         }

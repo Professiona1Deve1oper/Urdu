@@ -375,13 +375,46 @@ function showBook({ symbol, bids, asks, auction }) {
   $('book').replaceChildren(...sellers.map(line('buy')).reverse(), ...buyers.map(line('sell')));
 }
 
+let alerts = [];
+const alertText = (a) => `${a.symbol} ${a.rises ? 'rises' : 'falls'} to ${price(a.symbol, a.price, 4)}`;
+const removeAlert = (a) => act(() => api('POST', `/alerts/${a.id}/remove`));
+function showAlerts(list) {
+  // Drawing them again only when they change keeps the focus on a button, and screen readers calm.
+  if (JSON.stringify(list) === JSON.stringify(alerts)) return;
+  alerts = list;
+  $('waiting-alerts').replaceChildren(...alerts.filter((a) => !a.reached_at).map((a) => {
+    const remove = button('✕', '', () => removeAlert(a));
+    remove.ariaLabel = `Remove the alert: ${alertText(a)}`;
+    return el('li', '', alertText(a), remove);
+  }));
+  const reached = alerts.filter((a) => a.reached_at);
+  $('reached').hidden = !reached.length;
+  $('reached').replaceChildren(...reached.map((a) => el('li', '',
+    `${a.symbol} ${a.rises ? 'rose' : 'fell'} to ${price(a.symbol, a.price, 4)} at ${clock(a.reached_at)}`,
+    ...(find(a.symbol) ? [button('Show chart', '', () => chartSymbol(a.symbol))] : []),
+    button('Dismiss', '', () => removeAlert(a)))));
+}
+$('alert').onsubmit = async (event) => {
+  event.preventDefault();
+  const input = $('alert-price');
+  try {
+    await api('POST', '/alerts', { account, symbol: ticket.symbol.value, price: input.value });
+    input.value = '';
+    $('alert-message').textContent = '';
+  } catch (error) {
+    $('alert-message').textContent = error.message;
+  }
+  await refresh();
+};
+
 function showChart({ symbol, points, trades, orders }) {
+  $('alert-label').textContent = `Tell me when ${symbol} reaches`;
   const instrument = find(symbol);
   const named = ['stock', 'fx'].includes(instrument && kindOf(instrument));
   $('chart-title').textContent = named ? `${symbol} · ${instrument.name}` : instrument?.name ?? symbol;
   const now = Number(points.at(-1)?.price);
-  const lines = orders
-    .flatMap((o) => (o.type === 'exit' ? [['Take profit', o.limit_price], ['Stop loss', o.stop_price]] : isWaiting(o) ? [['Stop', o.stop_price]] : [['Limit', o.limit_price]]))
+  const lines = [...orders, ...alerts.filter((a) => a.symbol === symbol && !a.reached_at)]
+    .flatMap((o) => ('rises' in o ? [['Alert', o.price]] : o.type === 'exit' ? [['Take profit', o.limit_price], ['Stop loss', o.stop_price]] : isWaiting(o) ? [['Stop', o.stop_price]] : [['Limit', o.limit_price]]))
     // A line far from the price would squash the chart flat. The orders table still shows it.
     .filter(([, price]) => price && Math.abs(price / now - 1) < 0.02)
     .map(([kind, price]) => ({ y: Number(price), text: `${kind} ${price}` }));
@@ -397,7 +430,7 @@ function showChart({ symbol, points, trades, orders }) {
   const rows = [
     ...minutes.map((p) => [p.at, `Price ${price(symbol, p.price, 1)}`]),
     ...trades.map((t) => [t.at, describeTrade(t)]),
-    ...lines.map((line) => [points.at(-1).at, `Open order: ${line.text}`]),
+    ...lines.map((line) => [points.at(-1).at, `${line.text.startsWith('Alert') ? 'Waiting' : 'Open order'}: ${line.text}`]),
   ].sort((a, b) => b[0] - a[0]);
   table('chart-rows', ['Time', 'What'], rows.map(([at, text]) => el('tr', '', el('td', '', clock(at)), el('td', '', text))), 'No prices yet.');
 }
@@ -501,6 +534,10 @@ function describe({ event: e }) {
     case 'coupon_paid': return `${e.symbol} paid ${amount(e.amount)} interest`;
     case 'order_split': return `The stock was split, and 1 became ${e.into}. The order goes on for ${e.symbol} ${at(e.pricing)}`;
     case 'position_split': return e.to === e.symbol ? `${e.symbol} was split: each share became ${e.into}` : `The stock behind ${e.symbol} was split: each contract became ${e.into}, now called ${e.to}`;
+    case 'alert_set': return `Alert set for when ${alertText(e)}`;
+    case 'alert_reached': return `Alert: ${e.symbol} ${e.rises ? 'rose' : 'fell'} to ${e.price}`;
+    case 'alert_removed': return `Alert for ${e.symbol} at ${e.price} removed`;
+    case 'alert_split': return `The stock was split, so an alert now watches for ${e.symbol} at ${e.price}`;
     case 'dividend_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'dividend owed on your short position' : 'paid a dividend'}: ${signed(e.amount)}`;
     case 'repo_opened': return `Repo #${e.repo.id}: ${e.repo.direction === 'borrow' ? 'borrowed' : 'lent'} ${amount(e.repo.cash)} until ${day(e.repo.end)} against ${shares(e.repo.qty)} ${e.repo.symbol}`;
     case 'repo_closed': return `Repo #${e.repo} ended: ${signed(e.cash)}, including ${signed(e.interest)} interest`;
@@ -953,6 +990,7 @@ async function refresh() {
     showMarket(latest);
     showBot(bot);
     showAccount(summary);
+    showAlerts(summary.alerts);
     showOrders(orders);
     if (extra) extra[1](details);
     if (panel === 'repos' && !$('repo-hint').textContent) showRepoHint();
@@ -963,7 +1001,8 @@ async function refresh() {
       showChart(chart);
       showBook(book);
     }
-    document.title = 'Urdu';
+    const reached = alerts.filter((a) => a.reached_at).length;
+    document.title = reached ? `(${reached}) Urdu` : 'Urdu';
   } catch (error) {
     document.title = 'Urdu (not connected)';
     $('halted').hidden = false;

@@ -383,6 +383,63 @@ fn the_market_goes_on_as_if_nothing_happened() {
     assert_eq!(market::next_split("NOVA", desk.engine.date()).map(|split| split.into), None);
 }
 
+// ---- Price alerts ----
+
+#[test]
+fn an_alert_goes_off_once_and_from_its_own_side() {
+    let mut desk = desk();
+    desk.stock();
+    desk.engine.set_time(5);
+    let mut set = |at| desk.engine.set_alert(1, "NOVA", price(at)).unwrap();
+    // The middle between bid and ask is 100.00.
+    let (high, low) = (set("102.00"), set("98.00"));
+    for at in ["100.00", "102.00", "0.00", "101.005"] {
+        assert!(matches!(desk.engine.set_alert(1, "NOVA", price(at)), Err(Error::Invalid(_))));
+    }
+    assert_eq!(desk.engine.set_alert(1, "NONE", price("1")), Err(Error::NotFound("symbol")));
+    let reached = |desk: &Desk, id| desk.engine.alert(id).unwrap().reached_at;
+    desk.quote("NOVA", "100.98", "103.00");
+    assert_eq!((reached(&desk, high), reached(&desk, low)), (None, None));
+    desk.quote("NOVA", "101.00", "103.00");
+    assert_eq!((reached(&desk, high), reached(&desk, low)), (Some(5), None));
+    // A jump past the price counts too, and the other one does not go off again.
+    desk.engine.set_time(6);
+    desk.quote("NOVA", "90.00", "91.00");
+    desk.quote("NOVA", "110.00", "111.00");
+    assert_eq!((reached(&desk, high), reached(&desk, low)), (Some(5), Some(6)));
+
+    desk.engine.remove_alert(high).unwrap();
+    assert_eq!(desk.engine.remove_alert(high), Err(Error::NotFound("alert")));
+    assert_eq!(desk.engine.alerts(1).count(), 1);
+    let replayed = Engine::replay(desk.engine.take_unsaved());
+    assert!(replayed.alerts(1).eq(desk.engine.alerts(1)));
+    for n in 1..50 {
+        desk.engine.set_alert(1, "NOVA", Price::from_cents(n)).unwrap();
+    }
+    assert!(desk.engine.set_alert(1, "NOVA", price("300.00")).is_err(), "50 is the most");
+}
+
+#[test]
+fn alerts_follow_a_split_and_end_with_their_product() {
+    let mut desk = split_desk();
+    let stock = desk.engine.set_alert(1, "NOVA", price("101.00")).unwrap();
+    let option = desk.engine.set_alert(1, OLD_CALL, price("4.00")).unwrap();
+    desk.engine.split("NOVA", 4).unwrap();
+    let alert = |desk: &Desk, id| desk.engine.alert(id).cloned();
+    assert_eq!(alert(&desk, stock).unwrap().price, price("25.25"));
+    let moved = alert(&desk, option).unwrap();
+    assert_eq!((moved.symbol.as_str(), moved.price), ("NOVA-15JAN27-25C", price("1.00")));
+    desk.quote("NOVA", "25.23", "25.25");
+    assert_eq!(alert(&desk, stock).unwrap().reached_at, None);
+    desk.quote("NOVA", "25.24", "25.26");
+    assert!(alert(&desk, stock).unwrap().reached_at.is_some());
+    while desk.engine.date() <= date("2027-01-15") {
+        desk.engine.end_day();
+    }
+    assert_eq!(alert(&desk, option), None);
+    assert!(alert(&desk, stock).is_some(), "it went off, and nobody has dismissed it yet");
+}
+
 // ---- Swaps ----
 
 fn swap(desk: &mut Desk, maturity: &str) {
@@ -930,6 +987,8 @@ fn the_books_balance_across_all_products() {
         "dividend_paid",
         "interest_paid",
         "loss_limit_reached",
+        "alert_reached",
+        "alert_split",
         "margin_called",
         "order_filled",
         "order_triggered",
@@ -990,6 +1049,11 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
             }
             12 => {
                 let _ = desk.engine.cancel(fastrand::u64(1..=u64::from(desk.placed) + 1));
+                let (instrument, quote) = &listed[fastrand::usize(..listed.len())];
+                let near = quote.bid.micros() + fastrand::i64(-30..=30) * instrument.tick.micros();
+                let near = Price::from_micros(near);
+                let _ = desk.engine.set_alert(desk.account, &instrument.symbol, near);
+                let _ = desk.engine.remove_alert(fastrand::u64(1..=20));
             }
             13 if fastrand::u32(0..4) == 0 => {
                 let move_by = |most: f64| (fastrand::f64() * 2.0 - 1.0) * most;
@@ -1054,6 +1118,11 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     assert_eq!(replayed.account(desk.account), desk.engine.account(desk.account));
     assert!(replayed.orders(desk.account).eq(desk.engine.orders(desk.account)));
     assert!(replayed.repos(desk.account).eq(desk.engine.repos(desk.account)));
+    assert!(replayed.alerts(desk.account).eq(desk.engine.alerts(desk.account)));
+    for alert in desk.engine.alerts(desk.account).filter(|alert| alert.reached_at.is_none()) {
+        let now = desk.engine.quote(&alert.symbol).expect("only listed products").mid();
+        assert!(if alert.rises { now < alert.price } else { now > alert.price }, "{alert:?}");
+    }
     assert_eq!(replayed.date(), desk.engine.date());
     assert_eq!(replayed.statements(desk.account), desk.engine.statements(desk.account));
     reports_agree_with_the_orders(&desk);

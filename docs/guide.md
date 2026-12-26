@@ -166,6 +166,11 @@ can always explain how an account got to where it is.
 `src/desk.rs`, which is short. One thread handles all orders, so two of them can never spend the same
 money, and nobody gets an answer before the events are on disk.
 
+**Follow one feature:** price alerts are the smallest one that goes through every layer, so they are a
+good place to start. Set an alert below the chart. Then find the button in `static/app.js` (`$('alert')`),
+the address it calls in `src/api.rs` (`set_alert`), the rules in `src/domain/alert.rs`, and the event
+`AlertSet` in `apply`.
+
 ### 11. Orders from another program
 
 Banks and brokers send orders to each other as FIX messages. Each message is a list of numbered

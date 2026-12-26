@@ -1,4 +1,5 @@
 mod account;
+mod alert;
 mod auction;
 mod block;
 mod book;
@@ -19,6 +20,7 @@ mod statement;
 mod summary;
 
 pub use account::{Account, Limits, Period, Position, Stop};
+pub use alert::{Alert, AlertId};
 pub use auction::{Auction, CrowdOrder};
 pub use book::{Book, Level};
 pub use date::Date;

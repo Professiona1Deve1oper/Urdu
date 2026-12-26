@@ -221,6 +221,7 @@ impl Engine {
                 self.record(Event::PositionExpired { account, symbol, price });
             }
         }
+        self.drop_alerts(symbol);
         self.record(Event::InstrumentDelisted { symbol: symbol.to_owned() });
     }
 

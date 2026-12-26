@@ -173,6 +173,12 @@ sold to pay the debt.
 A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
 an option covered by a bought one with the same expiry needs only what the pair can lose.
 
+**Price alerts.** Choose a price below the chart, and a message at the top tells you when the product gets
+there. It stays until you dismiss it, and the browser tab shows how many there are. The price that counts
+is the middle between bid and ask. An alert goes off once, places no order, and also works while the
+page is closed, as long as the program runs. It follows a stock split, and ends with its product. An
+account can have 50.
+
 **Loss limits.** Press **Limits** to choose the most an account can lose in a day, counted from the
 evening before, and in a week, counted from the last evening of the week before. When one is reached,
 open orders are canceled, and until the next day or the next Monday the account can only close positions,
@@ -216,6 +222,8 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts`, `POST /api/accounts` | List or open accounts |
 | `GET /api/accounts/{id}` | Cash, profit and positions |
 | `POST /api/accounts/{id}/halt`, `.../resume` | Stop trading and cancel open orders, or start again |
+| `POST /api/alerts` | Set a price alert, with `account`, `symbol` and `price`. The account lists its alerts |
+| `POST /api/alerts/{id}/remove` | Remove or dismiss an alert |
 | `POST /api/accounts/{id}/loss-limit` | Set the most it can lose in a day: `{"amount": "2000.00"}`, or `null` for no limit. Add `"period": "week"` for a week |
 | `POST /api/accounts/{id}/rules` | What it may not trade, and the most it can put into one share or bond: `{"banned": ["NOVA"], "max_share_pct": 20}` |
 | `GET /api/accounts/{id}/activity` | Settlements, interest, coupons, dividends, repos and margin calls, newest first |
@@ -306,7 +314,7 @@ the settings to connect with:
 - `src/fix.rs` and `src/fix` let other programs trade with FIX. Reports are made from the saved events,
   so none can get lost.
 - `src/domain/book.rs` finds whom an order trades with, `src/domain/auction.rs` finds the closing price,
-  `src/domain/split.rs` splits stocks,
+  `src/domain/split.rs` splits stocks, `src/domain/alert.rs` watches prices,
   and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what

@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AccountId, Date, Exit, Instrument, Limits, Money, OrderId, OrderRequest, Period, Price,
-    Pricing, Qty, Repo, RepoId, Statement,
+    AccountId, AlertId, Date, Exit, Instrument, Limits, Money, OrderId, OrderRequest, Period,
+    Price, Pricing, Qty, Repo, RepoId, Statement,
 };
 
 /// Everything that can happen. The journal of these events is the system of record.
@@ -108,6 +108,14 @@ pub enum Event {
     /// symbol, which is only different for options.
     PositionSplit { account: AccountId, symbol: String, into: u32, to: String },
 
+    /// Someone wants to know when a price is reached. `rises` says from which side.
+    AlertSet { alert: AlertId, account: AccountId, symbol: String, price: Price, rises: bool },
+    AlertReached { alert: AlertId, account: AccountId, symbol: String, price: Price, rises: bool },
+    /// By the account, or because the product has ended.
+    AlertRemoved { alert: AlertId, account: AccountId, symbol: String, price: Price },
+    /// The stock was split, so this is the price and the symbol from now on.
+    AlertSplit { alert: AlertId, account: AccountId, symbol: String, price: Price },
+
     RepoOpened { repo: Repo },
     /// `cash` is the change in the account's cash, and `interest` the part of it that is interest.
     RepoClosed { account: AccountId, repo: RepoId, cash: Money, interest: Money },
@@ -146,6 +154,10 @@ impl Event {
             | Event::SwapInterestPaid { account, .. }
             | Event::DividendPaid { account, .. }
             | Event::PositionSplit { account, .. }
+            | Event::AlertSet { account, .. }
+            | Event::AlertReached { account, .. }
+            | Event::AlertRemoved { account, .. }
+            | Event::AlertSplit { account, .. }
             | Event::RepoClosed { account, .. } => Some(*account),
             Event::RepoOpened { repo } => Some(repo.account),
             _ => None,

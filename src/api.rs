@@ -22,7 +22,7 @@ use crate::{
     bot::{Bot, SharedBot},
     desk::{Desk, Stopped},
     domain::{
-        AccountId, Amendment, Auction, Book, Date, Direction, Engine, Error, Event, Exit,
+        AccountId, Alert, Amendment, Auction, Book, Date, Direction, Engine, Error, Event, Exit,
         Instrument, Limits, Money, Order, OrderId, OrderRequest, Period, Price, Pricing, Qty,
         Quote, Rates, Recorded, Repo, RepoId, Side, Status, TimeInForce,
     },
@@ -76,6 +76,8 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/days.csv", get(days_file))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
         .route("/api/accounts/{id}/payoff", get(held_payoff))
+        .route("/api/alerts", post(set_alert))
+        .route("/api/alerts/{id}/remove", post(remove_alert))
         .route("/api/strategies", post(place_strategy))
         .route("/api/blocks", post(place_block))
         .route("/api/strategies/preview", post(preview_strategy))
@@ -227,6 +229,7 @@ struct AccountView {
     fees: Money,
     limits: Limits,
     positions: Vec<PositionView>,
+    alerts: Vec<Alert>,
 }
 
 #[derive(Serialize)]
@@ -262,6 +265,7 @@ impl AccountView {
             id: account.id,
             name: account.name,
             halted: account.halted,
+            alerts: engine.alerts(id).cloned().collect(),
             stopped_for: account.stopped.as_ref().map(|stop| stop.period),
             stopped: account.stopped.map(|stop| stop.reason),
             profit_today: engine.profit_this(Period::Day, id)?,
@@ -371,6 +375,33 @@ async fn set_loss_limit(
         })
         .await??;
     Ok(Json(summary))
+}
+
+// ---- Alerts ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetAlert {
+    account: AccountId,
+    symbol: String,
+    price: Price,
+}
+
+async fn set_alert(State(desk): State<Desk>, body: Body<SetAlert>) -> ApiResult<Response> {
+    let Json(SetAlert { account, symbol, price }) = body?;
+    let alert = desk
+        .call(move |engine| {
+            let id = engine.set_alert(account, &symbol, price)?;
+            Ok::<_, Error>(engine.alert(id).cloned())
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(alert)).into_response())
+}
+
+async fn remove_alert(State(desk): State<Desk>, id: Id) -> ApiResult<Response> {
+    let Path(id) = id?;
+    desk.call(move |engine| engine.remove_alert(id)).await??;
+    Ok(Json(json!({ "status": "ok" })).into_response())
 }
 
 // ---- Orders ----

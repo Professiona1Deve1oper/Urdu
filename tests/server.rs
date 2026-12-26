@@ -229,6 +229,31 @@ async fn account_rules_survive_a_restart_and_cover_options() {
 }
 
 #[tokio::test]
+async fn an_alert_is_set_over_http_and_goes_off_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let app = start_new(&path).await;
+    let alert = json!({ "account": 1, "symbol": "NOVA", "price": "150.00" });
+    let (status, set) = send(&app, "POST", "/api/alerts", alert.clone()).await;
+    assert_eq!((status, &set["rises"]), (StatusCode::CREATED, &json!(false)));
+    let (status, _) = send(&app, "POST", "/api/alerts", alert).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "it is there already");
+    drop(app);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let app = start(&path);
+    assert_eq!(get(&app, "/api/accounts/1").await["alerts"], json!([set]));
+    send(&app, "POST", "/api/market/shock", json!({ "stocks": -30 })).await;
+    let alerts = get(&app, "/api/accounts/1").await["alerts"].clone();
+    assert!(alerts[0]["reached_at"].as_u64().is_some(), "{alerts}");
+    let (status, _) = send(&app, "POST", "/api/alerts/1/remove", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(get(&app, "/api/accounts/1").await["alerts"], json!([]));
+    let (status, _) = send(&app, "POST", "/api/alerts/1/remove", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn a_split_survives_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("urdu.db");

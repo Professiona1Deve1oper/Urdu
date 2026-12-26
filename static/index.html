@@ -110,6 +110,13 @@
   #bans label { display: flex; align-items: center; gap: 6px; color: var(--text); }
   #bans input { width: auto; }
   .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+  .alerts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; padding: 0; list-style: none; font-size: 13px; }
+  .alerts:empty { display: none; }
+  .alerts input { width: 110px; }
+  .alerts li { display: flex; align-items: center; gap: 6px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 6px; }
+  .alerts li button { border-color: transparent; padding: 2px 6px; }
+  #reached { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
+  #reached li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 20px; font-weight: 600; background: light-dark(#fdf0c4, #40360f); }
   [hidden] { display: none !important; }
   @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px; } header { padding: 12px; } }
   .tabs { display: flex; flex-wrap: wrap; gap: 2px; }
@@ -150,6 +157,7 @@
   <button id="halt">Halt trading</button>
 </header>
 <p id="halted" role="status" hidden></p>
+<ul id="reached" role="alert" hidden></ul>
 <main>
   <div class="column">
     <section>
@@ -262,6 +270,13 @@
         </div>
         <div class="pad">
           <div id="chart"></div>
+          <form id="alert" class="alerts">
+            <label for="alert-price" id="alert-label">Tell me when it reaches</label>
+            <input id="alert-price" name="price" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A price such as 12.50" required>
+            <button>Set alert</button>
+            <span id="alert-message" class="down" role="status"></span>
+          </form>
+          <ul id="waiting-alerts" class="alerts" aria-label="Alerts"></ul>
           <details id="chart-table"><summary>Show as a table</summary><div class="scroll" id="chart-rows"></div></details>
         </div>
       </section>
