@@ -141,6 +141,10 @@ nothing about how bad the last day in 100 gets.
 The loss limit stops new trades but not the loss itself: the market jumped right past it. It is there to
 stop people who want to win their money back, which is when the biggest mistakes are made.
 
+There is one for a week too, because a limit for a day starts again every morning. Losing a little less
+than it allows, every day, adds up to a lot. Set both, for example 1000 and 2500, and watch **Profit this
+week** while you skip a few days with a large position.
+
 **Read:** `tomorrow` in `src/scenario.rs`, and `enforce_loss_limit` in `src/domain/engine.rs`.
 
 ## Part 3: The engineering
@@ -306,8 +310,8 @@ From easy to hard:
 2. Add a strategy to `STRATEGIES` in `static/app.js`, such as a *collar*: own the shares, buy a put
    below the price and sell a call above it.
 3. Add a stress test to `STRESSES` in `src/scenario.rs`.
-4. Add a limit on how much an account may lose in a week. The one for a day is in
-   `enforce_loss_limit`, and `statements` has the value of the account at the end of each day.
+4. Add a limit on how much an account may lose in a month. Start with a new `Period` in
+   `src/domain/account.rs`. The compiler then shows you most of the places that have to know about it.
 5. Write a better trading bot in `src/bot.rs`. The one that is there loses money. After a change, run
    `cargo run --release --example try_bot`, which tests it on 40 simulated markets that are the same
    every time. Prices are random, so losing less is already a success.

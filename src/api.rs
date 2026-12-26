@@ -23,8 +23,8 @@ use crate::{
     desk::{Desk, Stopped},
     domain::{
         AccountId, Amendment, Auction, Book, Date, Direction, Engine, Error, Event, Exit,
-        Instrument, Limits, Money, Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates,
-        Recorded, Repo, RepoId, Side, Status, TimeInForce,
+        Instrument, Limits, Money, Order, OrderId, OrderRequest, Period, Price, Pricing, Qty,
+        Quote, Rates, Recorded, Repo, RepoId, Side, Status, TimeInForce,
     },
     export,
     market::{
@@ -196,7 +196,10 @@ struct Rules {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LossLimit {
+    /// Nothing removes the limit.
     amount: Option<Money>,
+    #[serde(default)]
+    period: Period,
 }
 
 #[derive(Serialize)]
@@ -204,9 +207,11 @@ struct AccountView {
     id: AccountId,
     name: String,
     halted: Option<String>,
-    /// Why the account can only close positions today.
+    /// Why the account can only close positions, and for how long.
     stopped: Option<String>,
+    stopped_for: Option<Period>,
     profit_today: Money,
+    profit_this_week: Money,
     deposited: Money,
     cash: Money,
     reserved: Money,
@@ -257,8 +262,10 @@ impl AccountView {
             id: account.id,
             name: account.name,
             halted: account.halted,
-            stopped: account.stopped,
-            profit_today: engine.profit_today(id)?,
+            stopped_for: account.stopped.as_ref().map(|stop| stop.period),
+            stopped: account.stopped.map(|stop| stop.reason),
+            profit_today: engine.profit_this(Period::Day, id)?,
+            profit_this_week: engine.profit_this(Period::Week, id)?,
             deposited: account.deposited,
             cash: account.cash,
             reserved: summary.reserved,
@@ -359,7 +366,7 @@ async fn set_loss_limit(
     let (Path(id), Json(body)) = (id?, body?);
     let summary = desk
         .call(move |engine| {
-            engine.set_loss_limit(id, body.amount)?;
+            engine.set_loss_limit(id, body.period, body.amount)?;
             AccountView::find(engine, id)
         })
         .await??;

@@ -463,6 +463,11 @@ async fn a_loss_limit_is_set_over_http_and_survives_a_restart() {
         json!({ "account": 1, "client_order_id": id, "symbol": "NOVA",
                 "side": "buy", "type": "market", "qty": 100 })
     };
+    let week = json!({ "amount": "5000.00", "period": "week" });
+    let (_, account) = send(&app, "POST", "/api/accounts/1/loss-limit", week).await;
+    let limits = &account["limits"];
+    assert_eq!(limits["max_weekly_loss"], "5000.00");
+    assert_eq!(limits["max_daily_loss"], "1.00", "the other limit stays");
     let (_, first) = send(&app, "POST", "/api/orders", order("a")).await;
     assert_ne!(first["status"], "rejected");
     // The spread and the fee already cost more than 1.00.
@@ -474,6 +479,8 @@ async fn a_loss_limit_is_set_over_http_and_survives_a_restart() {
     let app = start(&path);
     let account = get(&app, "/api/accounts/1").await;
     assert!(account["stopped"].as_str().unwrap().contains("the limit for a day is 1.00"));
+    assert_eq!(account["stopped_for"], "day");
+    assert_eq!(account["profit_this_week"], account["profit_today"]);
     let (status, _) =
         send(&app, "POST", "/api/accounts/1/loss-limit", json!({ "amount": "-1.00" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

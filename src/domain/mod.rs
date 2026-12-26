@@ -18,7 +18,7 @@ mod split;
 mod statement;
 mod summary;
 
-pub use account::{Account, Limits, Position};
+pub use account::{Account, Limits, Period, Position, Stop};
 pub use auction::{Auction, CrowdOrder};
 pub use book::{Book, Level};
 pub use date::Date;

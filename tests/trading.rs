@@ -570,7 +570,7 @@ fn losing_too_much_in_a_day_stops_everything_but_closing() {
     desk.assert_rejected(waits, "stopped for today");
     // Neither resuming nor a higher limit helps today.
     desk.engine.resume(desk.account).unwrap();
-    desk.engine.set_loss_limit(desk.account, Some(money("9000.00"))).unwrap();
+    desk.engine.set_loss_limit(desk.account, Period::Day, Some(money("9000.00"))).unwrap();
     let still = desk.market(Buy, 1);
     desk.assert_rejected(still, "stopped for today");
 
@@ -579,9 +579,9 @@ fn losing_too_much_in_a_day_stops_everything_but_closing() {
     assert_eq!(desk.summary().positions[0].qty, 0);
     assert_eq!(desk.order(exit).status, Status::Canceled, "there is nothing left to protect");
     // The day counts from the last evening, so tomorrow starts at zero.
-    assert_eq!(desk.engine.profit_today(desk.account), Ok(money("-250.00")));
+    assert_eq!(desk.engine.profit_this(Period::Day, desk.account), Ok(money("-250.00")));
     desk.engine.end_day();
-    assert_eq!(desk.engine.profit_today(desk.account), Ok(Money::ZERO));
+    assert_eq!(desk.engine.profit_this(Period::Day, desk.account), Ok(Money::ZERO));
     let next = desk.market(Buy, 1);
     assert_eq!(desk.order(next).status, Status::Filled);
 }
@@ -615,18 +615,88 @@ fn halting_a_stopped_account_cancels_its_exits_too() {
 fn a_loss_limit_can_be_changed_and_has_to_make_sense() {
     let mut desk = desk();
     for bad in ["0.00", "-5.00", "99999999999.00"] {
-        let result = desk.engine.set_loss_limit(desk.account, Some(money(bad)));
+        let result = desk.engine.set_loss_limit(desk.account, Period::Day, Some(money(bad)));
         assert!(matches!(result, Err(Error::Invalid(_))), "{bad}");
     }
     desk.market(Buy, 100);
     // It has lost 100.00 already, so a limit below that counts at once.
-    desk.engine.set_loss_limit(desk.account, Some(money("100.01"))).unwrap();
+    desk.engine.set_loss_limit(desk.account, Period::Day, Some(money("100.01"))).unwrap();
     assert_eq!(desk.engine.account(1).unwrap().stopped, None);
-    desk.engine.set_loss_limit(desk.account, Some(money("80.00"))).unwrap();
+    desk.engine.set_loss_limit(desk.account, Period::Day, Some(money("80.00"))).unwrap();
     assert!(desk.engine.account(1).unwrap().stopped.is_some());
     desk.engine.end_day();
-    desk.engine.set_loss_limit(desk.account, None).unwrap();
+    desk.engine.set_loss_limit(desk.account, Period::Day, None).unwrap();
     assert_eq!(desk.engine.account(1).unwrap().limits.max_daily_loss, None);
+}
+
+#[test]
+fn a_loss_that_grows_every_day_stops_the_account_for_the_week() {
+    let limits = Limits {
+        max_daily_loss: Some(money("250.00")),
+        max_weekly_loss: Some(money("400.00")),
+        ..Limits::default()
+    };
+    let mut desk = desk_with(limits, 0);
+    // From Monday to Tuesday.
+    desk.engine.end_day();
+    let stopped =
+        |desk: &Desk| desk.engine.account(1).unwrap().stopped.as_ref().map(|stop| stop.period);
+    let quote = |desk: &mut Desk, bid: &str, ask: &str| {
+        desk.quote(bid, ask, 1_000);
+        desk.engine.enforce_loss_limits();
+    };
+    // 200.00 is fine for a day.
+    desk.market(Buy, 50);
+    quote(&mut desk, "96.00", "97.00");
+    assert_eq!(stopped(&desk), None);
+    desk.engine.end_day();
+    // Wednesday: 199.50 more is still fine, and then the week is full before the day is.
+    quote(&mut desk, "92.01", "93.01");
+    assert_eq!(stopped(&desk), None);
+    quote(&mut desk, "92.00", "93.00");
+    assert_eq!(stopped(&desk), Some(Period::Week));
+    let next = desk.market(Buy, 1);
+    desk.assert_rejected(
+        next,
+        "stopped for this week: it lost 400.00, and the limit for a week is 400.00",
+    );
+    // Neither the next days nor a higher limit help.
+    desk.engine.set_loss_limit(desk.account, Period::Week, None).unwrap();
+    for _ in 0..2 {
+        desk.engine.end_day();
+        let still = desk.market(Buy, 1);
+        desk.assert_rejected(still, "stopped for this week");
+    }
+    let close = desk.market(Sell, 20);
+    assert_eq!(desk.order(close).status, Status::Filled);
+    assert_eq!(desk.engine.profit_this(Period::Week, 1), Ok(money("-400.00")));
+    // Monday.
+    desk.engine.end_day();
+    assert_eq!((desk.engine.date().weekday(), stopped(&desk)), (0, None));
+    assert_eq!(desk.engine.profit_this(Period::Week, 1), Ok(Money::ZERO));
+    let next = desk.market(Buy, 1);
+    assert_eq!(desk.order(next).status, Status::Filled);
+}
+
+#[test]
+fn a_stop_for_the_day_can_become_one_for_the_week() {
+    let limits = Limits {
+        max_daily_loss: Some(money("100.00")),
+        max_weekly_loss: Some(money("200.00")),
+        ..Limits::default()
+    };
+    let mut desk = desk_with(limits, 0);
+    // From Monday to Tuesday.
+    desk.engine.end_day();
+    desk.market(Buy, 50);
+    for (bid, ask, period) in [("98.00", "99.00", Period::Day), ("96.00", "97.00", Period::Week)] {
+        desk.quote(bid, ask, 1_000);
+        desk.engine.enforce_loss_limits();
+        assert_eq!(desk.engine.account(1).unwrap().stopped.as_ref().unwrap().period, period);
+    }
+    desk.engine.end_day();
+    let next = desk.market(Buy, 1);
+    desk.assert_rejected(next, "stopped for this week");
 }
 
 // ---- Account rules ----

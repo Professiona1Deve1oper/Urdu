@@ -3,7 +3,7 @@
 use thiserror::Error;
 
 use super::{
-    Account, Instrument, Money, Order, Price, Pricing, Product, Qty, Quote, Side,
+    Account, Instrument, Money, Order, Price, Pricing, Product, Qty, Quote, Side, Stop,
     order::is_past_stop,
 };
 
@@ -16,10 +16,8 @@ const FREE_TICKS: i64 = 10;
 pub enum Rejection {
     #[error("trading is halted on this account: {0}")]
     Halted(String),
-    #[error(
-        "trading is stopped for today: {0}. Only orders that close a position at once are allowed"
-    )]
-    Stopped(String),
+    #[error("trading is stopped for {0}. Only orders that close a position at once are allowed")]
+    Stopped(Stop),
     #[error("quantity {qty} is over the order limit of {limit}")]
     OrderQty { qty: Qty, limit: Qty },
     #[error("order value {value} is over the limit of {limit}")]
@@ -90,10 +88,10 @@ pub(super) fn check(
     if let Some(reason) = &account.halted {
         return Err(Rejection::Halted(reason.clone()));
     }
-    if let Some(reason) = &account.stopped
+    if let Some(stop) = &account.stopped
         && !closes_at_once(account, order, qty)
     {
-        return Err(Rejection::Stopped(reason.clone()));
+        return Err(Rejection::Stopped(stop.clone()));
     }
     if limits.banned.contains(instrument.root()) && !closes_at_once(account, order, qty) {
         return Err(Rejection::Banned(instrument.root().to_owned()));

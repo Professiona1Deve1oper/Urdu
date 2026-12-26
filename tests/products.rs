@@ -950,12 +950,16 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     // Small accounts run into margin calls, and large ones hold more kinds of positions.
     let mut desk = full_market(["100000", "300000", "1000000"][seed as usize % 3]);
     if seed % 4 == 3 {
-        desk.engine.set_loss_limit(desk.account, Some(money("4000"))).unwrap();
+        desk.engine.set_loss_limit(desk.account, Period::Day, Some(money("4000"))).unwrap();
+    }
+    if seed % 4 >= 2 {
+        desk.engine.set_loss_limit(desk.account, Period::Week, Some(money("7000"))).unwrap();
     }
     let mut journal = desk.engine.take_unsaved();
     for step in 0..800 {
         let before = desk.engine.account(desk.account).unwrap().clone();
         let mut is_split = false;
+        let date_before = desk.engine.date();
         desk.engine.set_time(step);
         let listed: Vec<(Instrument, Quote)> = desk
             .engine
@@ -1030,9 +1034,11 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
             assert!(position.qty == 0 || desk.engine.is_listed(symbol), "{symbol}");
             assert!(position.qty != 0 || position.cost == Money::ZERO, "{symbol}");
         }
-        // A stopped account only gets smaller, unless its shares were split. It is still stopped,
-        // so this is the same day.
-        if !is_split && before.stopped.is_some() && summary.account.stopped.is_some() {
+        // A stopped account only gets smaller, unless its shares were split.
+        let now = desk.engine.date();
+        let goes_on = |stop: &Stop| stop.period.start(now) <= date_before;
+        if !is_split && before.stopped.as_ref().is_some_and(goes_on) {
+            assert!(summary.account.stopped.is_some());
             for (symbol, position) in &summary.account.positions {
                 let (now, was) = (position.qty, before.position_qty(symbol));
                 assert!(now == 0 || now.signum() == was.signum() && now.abs() <= was.abs());

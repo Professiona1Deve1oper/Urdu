@@ -10,8 +10,8 @@ use thiserror::Error;
 
 use super::{
     Account, AccountId, Date, Event, Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest,
-    Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side,
-    Statement, Status, TimeInForce,
+    Period, Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo,
+    RepoId, Side, Statement, Status, Stop, TimeInForce,
     auction::CrowdOrder,
     book::{Books, How, Offer},
     margin::{Pending, Terms},
@@ -131,6 +131,7 @@ impl Engine {
             return invalid(format!("quantity limits can be at most {MAX_ORDER_QTY}"));
         }
         validate_loss_limit(limits.max_daily_loss)?;
+        validate_loss_limit(limits.max_weekly_loss)?;
         validate_share(limits.max_share_pct)?;
         let account = self.accounts.len() as AccountId + 1;
         self.record(Event::AccountOpened { account, name: name.to_owned(), deposit, limits });
@@ -188,32 +189,35 @@ impl Engine {
         Ok(())
     }
 
-    /// Sets how much the account can lose in a day, or takes the limit away. If trading was already
-    /// stopped today, it stays stopped: a limit that can be raised in the heat of the moment is
+    /// Sets how much the account can lose in a day or week, or takes the limit away. If trading was
+    /// already stopped, it stays stopped: a limit that can be raised in the heat of the moment is
     /// not a limit.
     pub fn set_loss_limit(
         &mut self,
         account: AccountId,
+        period: Period,
         limit: Option<Money>,
     ) -> Result<(), Error> {
         validate_loss_limit(limit)?;
-        if self.account(account)?.limits.max_daily_loss != limit {
-            self.record(Event::LossLimitSet { account, limit });
+        if self.account(account)?.limits.max_loss(period) != limit {
+            self.record(Event::LossLimitSet { account, limit, period });
             self.enforce_loss_limit(account);
         }
         Ok(())
     }
 
-    /// Profit since the end of the last day, with the interest and price changes of the night.
-    pub fn profit_today(&self, account: AccountId) -> Result<Money, Error> {
-        let before = match self.statements(account).last() {
+    /// How much more the account is worth than on the evening before the day or week started.
+    pub fn profit_this(&self, period: Period, account: AccountId) -> Result<Money, Error> {
+        let start = period.start(self.date);
+        let before = self.statements(account).iter().rfind(|statement| statement.date < start);
+        let before = match before {
             Some(statement) => statement.equity,
             None => self.account(account)?.deposited,
         };
         Ok(self.summary(account)?.equity - before)
     }
 
-    /// Stops the accounts that lost too much today.
+    /// Stops the accounts that lost too much today or this week.
     pub fn enforce_loss_limits(&mut self) {
         for account in self.accounts.keys().copied().collect::<Vec<_>>() {
             self.enforce_loss_limit(account);
@@ -221,22 +225,34 @@ impl Engine {
     }
 
     pub(super) fn enforce_loss_limit(&mut self, id: AccountId) {
-        let Some(account) = self.accounts.get(&id).filter(|account| account.stopped.is_none())
-        else {
-            return;
-        };
-        let Some(limit) = account.limits.max_daily_loss else {
-            return;
-        };
-        let loss = -self.profit_today(id).expect("the account exists");
-        if loss < limit {
-            return;
+        // The week comes first, because a stop for the week includes the day.
+        for period in [Period::Week, Period::Day] {
+            let Some(account) = self.accounts.get(&id) else {
+                return;
+            };
+            if account.stopped.as_ref().is_some_and(|stop| stop.period >= period) {
+                return;
+            }
+            let Some(limit) = account.limits.max_loss(period) else {
+                continue;
+            };
+            let loss = -self.profit_this(period, id).expect("the account exists");
+            if loss >= limit {
+                self.stop(id, period, loss, limit);
+            }
         }
-        self.record(Event::LossLimitReached { account: id, loss, limit });
+    }
+
+    fn stop(&mut self, id: AccountId, period: Period, loss: Money, limit: Money) {
+        self.record(Event::LossLimitReached { account: id, loss, limit, period });
+        let reason = match period {
+            Period::Day => "the daily loss limit was reached",
+            Period::Week => "the weekly loss limit was reached",
+        };
         for order in self.open_orders(id) {
             // Exits only make positions smaller, so they are needed now more than ever.
             if !self.orders[&order].is_exit() {
-                let reason = "the daily loss limit was reached".into();
+                let reason = reason.into();
                 self.record(Event::OrderCanceled { order, reason, client_order_id: None });
             }
         }
@@ -1051,9 +1067,12 @@ impl Engine {
                 new.realized += old.realized;
             }
             Event::DayStarted { date } => {
+                let is_over = |stop: &Stop| stop.period.start(*date) > self.date;
+                for account in self.accounts.values_mut() {
+                    account.stopped.take_if(|stop| is_over(stop));
+                }
                 self.date = *date;
                 self.days.push((recorded.seq, *date));
-                self.accounts.values_mut().for_each(|account| account.stopped = None);
             }
             Event::DayClosed { account, statement } => {
                 self.statements.entry(*account).or_default().push(*statement);
@@ -1094,12 +1113,17 @@ impl Engine {
                 limits.banned = banned.clone();
                 limits.max_share_pct = *max_share_pct;
             }
-            Event::LossLimitSet { account, limit } => {
-                self.account_mut(*account).limits.max_daily_loss = *limit;
+            Event::LossLimitSet { account, limit, period } => {
+                let limits = &mut self.account_mut(*account).limits;
+                match period {
+                    Period::Day => limits.max_daily_loss = *limit,
+                    Period::Week => limits.max_weekly_loss = *limit,
+                }
             }
-            Event::LossLimitReached { account, loss, limit } => {
-                let reason = format!("it lost {loss}, and the limit for a day is {limit}");
-                self.account_mut(*account).stopped = Some(reason);
+            Event::LossLimitReached { account, loss, limit, period } => {
+                let length = if period.is_day() { "day" } else { "week" };
+                let reason = format!("it lost {loss}, and the limit for a {length} is {limit}");
+                self.account_mut(*account).stopped = Some(Stop { period: *period, reason });
             }
             Event::OrderAccepted { order, request, price } => {
                 let mut new = Order::new(*order, request.clone());
@@ -1323,7 +1347,7 @@ fn validate_entry(side: Side, entry: Price, exit: Exit) -> Result<(), Error> {
 fn validate_loss_limit(limit: Option<Money>) -> Result<(), Error> {
     match limit {
         Some(limit) if limit <= Money::ZERO || limit > MAX_DEPOSIT => {
-            invalid(format!("the daily loss limit must be above 0.00 and at most {MAX_DEPOSIT}"))
+            invalid(format!("a loss limit must be above 0.00 and at most {MAX_DEPOSIT}"))
         }
         _ => Ok(()),
     }

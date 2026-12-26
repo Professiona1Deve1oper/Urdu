@@ -53,6 +53,11 @@ impl Date {
         (self.0 + 3).rem_euclid(7)
     }
 
+    /// The first day of its week.
+    pub fn monday(self) -> Date {
+        self.add_days(-self.weekday())
+    }
+
     /// The same day, or the following Monday on a weekend.
     pub fn business_day(self) -> Date {
         self.add_days((7 - self.weekday()) % 7 * i32::from(self.weekday() >= 5))

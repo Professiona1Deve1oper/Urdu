@@ -330,6 +330,7 @@
     <label>Starting money<input name="deposit" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 10000.00" value="100000" required></label>
     <label class="wide">Rules<select name="short_selling"><option value="true">Can sell short, using margin</option><option value="false">Can only sell what it owns</option></select></label>
     <label class="wide">Most it can lose in a day (optional)<input name="max_daily_loss" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 2000.00"></label>
+    <label class="wide">Most it can lose in a week (optional)<input name="max_weekly_loss" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 5000.00"></label>
     <p id="new-account-message" class="down wide" role="status"></p>
     <div class="buttons wide"><button type="button" id="cancel-account">Cancel</button><button>Open account</button></div>
   </form>
@@ -338,7 +339,8 @@
   <h2 id="limit-title">Limits of this account</h2>
   <form id="set-limit">
     <label class="wide">Most it can lose in a day<input name="amount" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 2000.00" placeholder="No limit"></label>
-    <p class="quiet wide">After that, its open orders are canceled and it can only close positions until the next day.</p>
+    <label class="wide">Most it can lose in a week, from Monday<input name="week" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="An amount such as 5000.00" placeholder="No limit"></label>
+    <p class="quiet wide">After that, its open orders are canceled and it can only close positions until the next day or week.</p>
     <label class="wide">Most of its value in one share or bond, in percent<input name="max_share_pct" type="number" min="1" max="100" step="1" placeholder="No limit"></label>
     <fieldset class="wide"><legend>May not trade</legend><div id="bans"></div></fieldset>
     <p class="quiet wide">This includes options and futures on it. What the account has can still be closed.</p>

@@ -1,8 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde::{Deserialize, Serialize};
 
-use super::{AccountId, Instrument, Money, Price, Qty, Side};
+use super::{AccountId, Date, Instrument, Money, Price, Qty, Side};
 
 /// Pre-trade limits.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,12 +22,24 @@ pub struct Limits {
     /// Once the account has lost this much in a day, it can only close positions until the next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_daily_loss: Option<Money>,
+    /// The same for a week, which starts on Monday.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_weekly_loss: Option<Money>,
     /// How much of its value the account can put into one share or bond, in percent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_share_pct: Option<u32>,
     /// What the account can only sell or close. This includes options and futures on it.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub banned: BTreeSet<String>,
+}
+
+impl Limits {
+    pub fn max_loss(&self, period: Period) -> Option<Money> {
+        match period {
+            Period::Day => self.max_daily_loss,
+            Period::Week => self.max_weekly_loss,
+        }
+    }
 }
 
 impl Default for Limits {
@@ -36,6 +51,7 @@ impl Default for Limits {
             price_band_bps: 1_000,
             short_selling: true,
             max_daily_loss: None,
+            max_weekly_loss: None,
             max_share_pct: None,
             banned: BTreeSet::new(),
         }
@@ -96,13 +112,55 @@ pub struct Account {
     pub limits: Limits,
     /// Set while trading is halted, with the reason.
     pub halted: Option<String>,
-    /// Set from the moment the daily loss limit is reached until the next day, with the reason.
-    pub stopped: Option<String>,
+    /// Set from the moment a loss limit is reached until the next day or week.
+    pub stopped: Option<Stop>,
     pub positions: BTreeMap<String, Position>,
 }
 
 impl Account {
     pub fn position_qty(&self, symbol: &str) -> i64 {
         self.positions.get(symbol).map_or(0, |position| position.qty)
+    }
+}
+
+/// How long losses are added up for a limit. The longer one is the larger.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Period {
+    #[default]
+    Day,
+    Week,
+}
+
+impl Period {
+    pub(super) fn is_day(&self) -> bool {
+        *self == Period::Day
+    }
+
+    /// The day on which the period around a date started.
+    pub fn start(self, date: Date) -> Date {
+        match self {
+            Period::Day => date,
+            Period::Week => date.monday(),
+        }
+    }
+}
+
+/// Why an account can only close positions, and for how long.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stop {
+    pub period: Period,
+    pub reason: String,
+}
+
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let period = match self.period {
+            Period::Day => "today",
+            Period::Week => "this week",
+        };
+        write!(f, "{period}: {}", self.reason)
     }
 }

@@ -405,9 +405,11 @@ ticket.symbol.onchange = () => chartSymbol(ticket.symbol.value);
 $('chart-table').ontoggle = () => refresh();
 
 function showAccount(a) {
+  const short = (limit) => (limit ? amount(limit).replace(/\.00$/, '') : '–');
   show('totals', el('dl', 'totals-row',
     total('Total value', amount(a.equity)),
     total('Profit today', signed(a.profit_today), trend(a.profit_today)),
+    total('Profit this week', signed(a.profit_this_week), trend(a.profit_this_week)),
     total('Free to use', amount(a.buying_power), trend(a.buying_power) === 'down' ? 'down' : ''),
     total('Margin set aside', amount(a.margin)),
     total('Held for open orders', amount(a.reserved)),
@@ -415,14 +417,14 @@ function showAccount(a) {
     total('Realized profit', signed(a.realized), trend(a.realized)),
     total('Interest', signed(a.interest), trend(a.interest)),
     total('Dividends', signed(a.dividends), trend(a.dividends)),
-    total('Borrowed', amount(a.borrowed)),
+    ...(Number(a.borrowed) ? [total('Borrowed', amount(a.borrowed))] : []),
     total('Fees paid', amount(a.fees)),
-    total('Daily loss limit', a.limits.max_daily_loss ? amount(a.limits.max_daily_loss) : 'None'),
+    total('Loss limit, day / week', a.limits.max_daily_loss || a.limits.max_weekly_loss ? `${short(a.limits.max_daily_loss)} / ${short(a.limits.max_weekly_loss)}` : 'None'),
   ));
   limits = a.limits;
   $('halted').hidden = !a.halted && !a.stopped;
   $('halted').textContent = a.halted ? `Trading is halted: ${a.halted}`
-    : a.stopped ? `Trading is stopped for today: ${a.stopped}. You can still close positions.` : '';
+    : a.stopped ? `Trading is stopped for ${a.stopped_for === 'week' ? 'this week' : 'today'}: ${a.stopped}. You can still close positions.` : '';
   $('halt').textContent = a.halted ? 'Resume trading' : 'Halt trading';
   $('halt').dataset.halted = a.halted ? 'yes' : '';
   const held = a.positions.filter((p) => p.qty !== 0);
@@ -486,9 +488,9 @@ function describe({ event: e }) {
     case 'order_canceled': return `Canceled: ${e.reason}`;
     case 'order_expired': return `Expired: ${e.reason}`;
     case 'account_opened': return `Account opened with ${amount(e.deposit)}`;
-    case 'loss_limit_set': return e.limit ? `Daily loss limit set to ${amount(e.limit)}` : 'Daily loss limit removed';
+    case 'loss_limit_set': return `${e.period === 'week' ? 'Weekly' : 'Daily'} loss limit ${e.limit ? `set to ${amount(e.limit)}` : 'removed'}`;
     case 'rules_set': return `Rules changed: ${e.max_share_pct ? `at most ${e.max_share_pct}% in one share or bond` : 'no limit on one share or bond'}, ${e.banned.length ? `no trading in ${e.banned.join(', ')}` : 'everything may be traded'}`;
-    case 'loss_limit_reached': return `Stopped for the day after losing ${amount(e.loss)}. The limit is ${amount(e.limit)}`;
+    case 'loss_limit_reached': return `Stopped for the ${e.period ?? 'day'} after losing ${amount(e.loss)}. The limit is ${amount(e.limit)}`;
     case 'trading_halted': return `Trading halted: ${e.reason}`;
     case 'trading_resumed': return 'Trading resumed';
     case 'margin_called': return `Margin call: ${amount(e.shortfall)} short, so positions are being closed`;
@@ -719,7 +721,7 @@ $('open-account').onsubmit = async (event) => {
   const form = event.target;
   try {
     const opened = await api('POST', '/accounts', {
-      name: form.name.value.trim(), deposit: form.deposit.value, limits: { short_selling: form.short_selling.value === 'true', max_daily_loss: form.max_daily_loss.value || null },
+      name: form.name.value.trim(), deposit: form.deposit.value, limits: { short_selling: form.short_selling.value === 'true', max_daily_loss: form.max_daily_loss.value || null, max_weekly_loss: form.max_weekly_loss.value || null },
     });
     account = opened.id;
     form.reset();
@@ -740,6 +742,7 @@ $('end-week').onclick = endDays(5, 'Skip five business days?');
 let limits = {};
 $('loss-limit').onclick = () => {
   $('set-limit').amount.value = limits.max_daily_loss ?? '';
+  $('set-limit').week.value = limits.max_weekly_loss ?? '';
   $('set-limit').max_share_pct.value = limits.max_share_pct ?? '';
   const banned = limits.banned ?? [];
   const roots = new Set([...market.instruments.map((i) => i.product.underlying ?? i.symbol), ...banned]);
@@ -758,6 +761,7 @@ $('set-limit').onsubmit = async (event) => {
     const pct = event.target.max_share_pct.value;
     const banned = [...$('bans').querySelectorAll(':checked')].map((box) => box.value);
     await api('POST', `/accounts/${account}/loss-limit`, { amount: event.target.amount.value || null });
+    await api('POST', `/accounts/${account}/loss-limit`, { period: 'week', amount: event.target.week.value || null });
     await api('POST', `/accounts/${account}/rules`, { banned, max_share_pct: pct ? Number(pct) : null });
     $('limit').close();
     await refresh();

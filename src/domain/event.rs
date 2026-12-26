@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AccountId, Date, Exit, Instrument, Limits, Money, OrderId, OrderRequest, Price, Pricing, Qty,
-    Repo, RepoId, Statement,
+    AccountId, Date, Exit, Instrument, Limits, Money, OrderId, OrderRequest, Period, Price,
+    Pricing, Qty, Repo, RepoId, Statement,
 };
 
 /// Everything that can happen. The journal of these events is the system of record.
@@ -26,11 +26,22 @@ pub enum Event {
     TradingHalted { account: AccountId, reason: String },
     TradingResumed { account: AccountId },
     /// No amount means that there is no limit.
-    LossLimitSet { account: AccountId, limit: Option<Money> },
+    LossLimitSet {
+        account: AccountId,
+        limit: Option<Money>,
+        #[serde(default, skip_serializing_if = "Period::is_day")]
+        period: Period,
+    },
     /// What the account may not trade, and how much it can put into one share or bond.
     RulesSet { account: AccountId, banned: BTreeSet<String>, max_share_pct: Option<u32> },
-    /// The account can only close positions until the next day starts.
-    LossLimitReached { account: AccountId, loss: Money, limit: Money },
+    /// The account can only close positions until the next day or week starts.
+    LossLimitReached {
+        account: AccountId,
+        loss: Money,
+        limit: Money,
+        #[serde(default, skip_serializing_if = "Period::is_day")]
+        period: Period,
+    },
 
     /// `price` is what the market offered at that moment.
     OrderAccepted {
