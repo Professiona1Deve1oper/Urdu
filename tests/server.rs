@@ -317,6 +317,26 @@ async fn volatility_is_kept_after_a_restart() {
 }
 
 #[tokio::test]
+async fn an_option_is_used_over_http() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let symbol = "NOVA-15JAN27-175C";
+    let order = json!({
+        "account": 1, "client_order_id": "a", "symbol": symbol, "side": "buy", "type": "market", "qty": 2
+    });
+    let (_, order) = send(&app, "POST", "/api/orders", order).await;
+    assert_eq!(order["status"], "filled", "{order}");
+    let position = get(&app, "/api/accounts/1").await["positions"][0].clone();
+    assert_eq!((&position["symbol"], &position["use_tonight"]), (&json!(symbol), &json!(false)));
+    let body = |qty| json!({ "symbol": symbol, "qty": qty });
+    let (status, used) = send(&app, "POST", "/api/accounts/1/use", body(1)).await;
+    assert_eq!((status, &used["price"]), (StatusCode::OK, &position["worth_now"]));
+    assert_eq!(get(&app, "/api/accounts/1").await["positions"][0]["qty"], 1);
+    let (status, _) = send(&app, "POST", "/api/accounts/1/use", body(2)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn a_hedge_goes_on_after_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("urdu.db");

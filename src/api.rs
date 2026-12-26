@@ -2,6 +2,7 @@
 //!
 //! There are no logins. The server is meant to be reached from the same computer only.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
@@ -85,6 +86,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/scenario", post(run_scenario))
         .route("/api/accounts/{id}/payoff", get(held_payoff))
         .route("/api/accounts/{id}/hedge", post(set_hedge))
+        .route("/api/accounts/{id}/use", post(use_option))
         .route("/api/accounts/{id}/rebalance", post(rebalance))
         .route("/api/accounts/{id}/rebalance/preview", post(plan_rebalance))
         .route("/api/alerts", post(set_alert))
@@ -262,6 +264,10 @@ struct AccountView {
 #[derive(Serialize)]
 struct PositionView {
     symbol: String,
+    /// What using it now would pay for each share, for options.
+    worth_now: Option<Price>,
+    /// Using it this evening is better than keeping it. If it was sold, expect that to happen.
+    use_tonight: bool,
     /// Negative for a short position.
     qty: i64,
     avg_cost: Option<Price>,
@@ -275,10 +281,16 @@ impl AccountView {
     fn find(engine: &Engine, id: AccountId) -> Result<Self, Error> {
         let summary = engine.summary(id)?;
         let account = summary.account;
+        let view = LazyCell::new(|| View::of(engine));
         let positions = summary
             .positions
             .into_iter()
             .map(|position| PositionView {
+                worth_now: engine.worth_now(&position.symbol),
+                use_tonight: position.qty != 0
+                    && engine
+                        .instrument(&position.symbol)
+                        .is_some_and(|instrument| view.is_better_used(instrument)),
                 avg_cost: average(engine, &position.symbol, position.cost, position.qty),
                 symbol: position.symbol,
                 qty: position.qty,
@@ -403,6 +415,26 @@ async fn set_loss_limit(
         })
         .await??;
     Ok(Json(summary))
+}
+
+// ---- Options ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UseOption {
+    symbol: String,
+    qty: Qty,
+}
+
+/// Uses options before their last day. The answer says what each share was paid.
+async fn use_option(
+    State(desk): State<Desk>,
+    id: Id,
+    body: Body<UseOption>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (Path(id), Json(UseOption { symbol, qty })) = (id?, body?);
+    let price = desk.call(move |engine| engine.use_option(id, &symbol, qty)).await??;
+    Ok(Json(json!({ "price": price })))
 }
 
 // ---- Hedging ----

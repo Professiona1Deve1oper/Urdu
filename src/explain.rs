@@ -168,7 +168,7 @@ fn by_market(held: &[(&Instrument, i64)], evening: View, now: &View) -> Vec<Part
 fn value_of(held: &[(&Instrument, i64)], view: &View) -> f64 {
     let value = |(instrument, qty): &(&Instrument, i64)| {
         let is_repaid = instrument.maturity().is_some_and(|maturity| maturity <= view.date);
-        let price = if is_repaid { 100.0 } else { view.theory(instrument).price };
+        let price = if is_repaid { 100.0 } else { view.price(instrument) };
         price * instrument.multiplier as f64 * *qty as f64
     };
     held.iter().map(value).sum()

@@ -1299,6 +1299,10 @@ impl Engine {
                 position.realized += profit;
                 account.cash += profit;
             }
+            Event::OptionUsed { account, symbol, qty, price, sold } => {
+                let side = if *sold { Side::Buy } else { Side::Sell };
+                self.settle(*account, symbol, side, *qty, *price);
+            }
             Event::PositionExpired { account, symbol, price } => {
                 let qty = self.account_mut(*account).position_qty(symbol);
                 let side = if qty > 0 { Side::Sell } else { Side::Buy };

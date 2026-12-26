@@ -1,6 +1,6 @@
 # Learn from Urdu
 
-Eighteen short lessons. Each has something to try on the trading screen, what to look for, and the code
+Nineteen short lessons. Each has something to try on the trading screen, what to look for, and the code
 behind it. They build on each other, but you can stop anywhere. Start the app first:
 
 ```bash
@@ -351,7 +351,27 @@ days. After the report, the difference is gone.
 **Read:** `volatility_until` in `src/market.rs`. A jump and ordinary movement add up as squares, because
 they have nothing to do with each other.
 
-### 18. Break it on purpose
+### 18. When not to wait
+
+NOVA pays its dividend on 10 February to everyone who had the share the evening before. Holders of a call get
+nothing, and their call loses value because the share price drops.
+
+1. Go to 9 February: **Skip a week**, and then **End day** until you are there.
+2. Open **Options**, choose NOVA and the options that end in February. Buy 2 calls with the lowest strike.
+   **Positions** now says that they are better used today.
+3. Press **Use** and compare what it pays with what selling brings. Cancel, and keep them for now.
+4. Sell 10 calls with the second lowest strike. The warning is the other way around for these.
+5. Press **End day** and open **Activity**.
+
+**Look for:** most of the calls you sold were used against you, and you had to pay for them. The ones you
+kept lost about as much as the dividend. The right to use an option early is worth nothing on most days, and
+those who sold options find out about the other days in the morning.
+
+**Read:** `right_to_use_early` in `src/pricing.rs`. It builds a tree of possible prices and walks back from the
+last day, asking at every point: is it better to use it here, or to go on? `src/domain/exercise.rs` has the
+rules, and `use_sold_options` in `src/market.rs` decides for the other holders.
+
+### 19. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.

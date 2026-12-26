@@ -461,6 +461,141 @@ fn the_breakdown_tells_volatility_from_the_stock() {
     check_breakdowns(&desk.engine, 1);
 }
 
+// ---- Using options early ----
+
+#[test]
+fn an_option_never_costs_less_than_using_it_pays() {
+    fastrand::seed(6);
+    let mut desk = full_market("1000000");
+    for step in 0..120 {
+        if step % 3 == 0 {
+            market::next_day(&mut desk.engine).unwrap();
+        }
+        market::tick(&mut desk.engine);
+        if step % 20 == 10 {
+            let stocks = [-12.0, 12.0][fastrand::usize(..2)];
+            let shock = market::Shock { stocks, ..market::Shock::default() };
+            market::shock(&mut desk.engine, &shock);
+        }
+        for (option, quote) in desk.engine.market() {
+            let Some(worth) = desk.engine.worth_now(&option.symbol) else { continue };
+            assert!(quote.ask >= worth, "{} costs {} and pays {worth}", option.symbol, quote.ask);
+        }
+    }
+}
+
+#[test]
+fn an_option_can_be_used_at_any_time() {
+    let mut desk = desk();
+    desk.stock();
+    let call = desk.option(Call, "95.00", "5.90", "6.00");
+    desk.trade(&call, Buy, 3);
+    let worth = desk.engine.worth_now(&call).unwrap();
+    let spot = desk.engine.quote("NOVA").unwrap().mid();
+    assert_eq!(worth.micros(), spot.micros() - price("95").micros());
+
+    let refused = |desk: &mut Desk, symbol: &str, qty: Qty| {
+        desk.engine.use_option(1, symbol, qty).unwrap_err().to_string()
+    };
+    assert!(refused(&mut desk, &call, 4).contains("1 to 3"));
+    assert!(refused(&mut desk, &call, 0).contains("1 to 3"));
+    assert_eq!(desk.engine.use_option(1, "NOVA", 1), Err(Error::NotFound("option")));
+    let sale = desk.place(&call, Sell, 1, Pricing::Limit(price("9.00"))).id;
+    assert!(refused(&mut desk, &call, 3).contains("open orders sell 1"));
+    desk.engine.cancel(sale).unwrap();
+
+    let cash = desk.cash();
+    assert_eq!(desk.engine.use_option(1, &call, 2), Ok(worth));
+    assert_eq!(desk.cash(), cash + desk.engine.instrument(&call).unwrap().value(worth, 2));
+    assert_eq!(desk.summary().account.position_qty(&call), 1);
+
+    desk.engine.halt(1, "lunch").unwrap();
+    assert!(refused(&mut desk, &call, 1).contains("lunch"));
+    desk.engine.resume(1).unwrap();
+    desk.quote("NOVA", "90.00", "90.10");
+    assert!(refused(&mut desk, &call, 1).contains("nothing"));
+}
+
+#[test]
+fn an_option_that_covers_another_stays_if_there_is_no_money() {
+    let mut desk = desk();
+    desk.engine = Engine::default();
+    desk.engine.start(date("2027-01-04")).unwrap();
+    desk.account = desk.engine.open_account("Small", money("900"), Limits::default()).unwrap();
+    desk.stock();
+    let low = desk.option(Call, "95.00", "5.90", "6.00");
+    let high = desk.option(Call, "100.00", "3.00", "3.10");
+    desk.engine.place_together(1, "spread", &[(low.clone(), 1), (high, -1)]).unwrap();
+    let error = desk.engine.use_option(1, &low, 1).unwrap_err().to_string();
+    assert!(error.contains("covers"), "{error}");
+    assert_eq!(desk.summary().account.position_qty(&low), 1);
+}
+
+/// Goes to the evening before NOVA pays its dividend, and finds a call far below the price.
+fn before_a_dividend() -> (Desk, String) {
+    fastrand::seed(8);
+    let mut desk = full_market("1000000");
+    let dividend = market::next_dividend(&desk.engine, "NOVA").unwrap().date;
+    while desk.engine.date().next_business_day() < dividend {
+        market::next_day(&mut desk.engine).unwrap();
+    }
+    let is_call = |option: &&Instrument| {
+        matches!(&option.product, Product::Option { underlying, kind: Call, expiry, .. }
+            if underlying == "NOVA" && *expiry == date("2027-02-19"))
+    };
+    let options = desk.engine.market().map(|(option, _)| option).filter(is_call);
+    let call = options.max_by_key(|option| desk.engine.worth_now(&option.symbol));
+    let call = call.unwrap().symbol.clone();
+    (desk, call)
+}
+
+#[test]
+fn calls_are_used_the_evening_before_a_dividend() {
+    let (mut desk, call) = before_a_dividend();
+    let option = desk.engine.instrument(&call).unwrap().clone();
+    assert!(View::of(&desk.engine).is_better_used(&option), "{:?}", option.symbol);
+    let stock = desk.engine.instrument("NOVA").unwrap();
+    assert!(!View::of(&desk.engine).is_better_used(stock));
+
+    // One account sold calls, and another one holds them and does nothing.
+    let holder = desk.engine.open_account("Holder", money("1000000"), Limits::default()).unwrap();
+    desk.trade(&call, Sell, 20);
+    let back = desk.place(&call, Buy, 20, Pricing::Limit(price("0.05"))).id;
+    let seller = std::mem::replace(&mut desk.account, holder);
+    desk.trade(&call, Buy, 20);
+    let worth = desk.engine.worth_now(&call).unwrap();
+    let start = desk.engine.summary(holder).unwrap();
+    market::next_day(&mut desk.engine).unwrap();
+
+    let left = -desk.engine.account(seller).unwrap().position_qty(&call);
+    assert!((0..12).contains(&left), "most of them are used: {left}");
+    let used = desk.engine.activity(seller).iter().find_map(|recorded| match &recorded.event {
+        Event::OptionUsed { qty, price, sold: true, .. } => Some((*qty as i64, *price)),
+        _ => None,
+    });
+    assert_eq!(used, Some((20 - left, worth)));
+    assert_eq!(desk.engine.order(back).unwrap().status, Status::Canceled);
+    assert_eq!(start.account.position_qty(&call), 20);
+    assert_eq!(desk.engine.account(holder).unwrap().position_qty(&call), 20, "nobody else decides");
+    check_breakdowns(&desk.engine, seller);
+
+    let replayed = Engine::replay(desk.engine.take_unsaved());
+    assert_eq!(replayed.account(seller), desk.engine.account(seller));
+}
+
+#[test]
+fn calls_are_kept_when_there_is_no_dividend() {
+    let desk = full_market("1000000");
+    let view = View::of(&desk.engine);
+    let used: Vec<&str> = desk
+        .engine
+        .market()
+        .filter(|(option, _)| view.is_better_used(option))
+        .map(|(option, _)| option.symbol.as_str())
+        .collect();
+    assert!(used.iter().all(|symbol| symbol.ends_with('P')), "only puts earn interest: {used:?}");
+}
+
 // ---- Company results ----
 
 /// Skips to the evening before QNTM reports, with one call and one put that end after it.
@@ -1588,6 +1723,7 @@ fn the_books_balance_across_all_products() {
         "order_triggered",
         "position_expired",
         "position_settled",
+        "option_used",
         "repo_closed",
         "repo_opened",
         "swap_interest_paid",
@@ -1701,6 +1837,11 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
                 assert_eq!(desk.summary().equity, equity, "seed {seed}, step {step}");
                 if is_split {
                     market::tick(&mut desk.engine);
+                }
+            }
+            14 if fastrand::u32(0..4) == 0 => {
+                for (option, _) in &listed {
+                    let _ = desk.engine.use_option(desk.account, &option.symbol, 1);
                 }
             }
             14 if fastrand::u32(0..4) == 0 => try_to_rebalance(&mut desk, &listed, step),

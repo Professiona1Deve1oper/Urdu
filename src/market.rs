@@ -15,11 +15,12 @@ use crate::{
     bot::SharedBot,
     desk::{Desk, Stopped},
     domain::{
-        BOND_MULTIPLIER, CrowdOrder, CurvePoint, Date, Engine, Error, Fee, Instrument, Money,
-        OptionKind, Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER, Side, option_names,
+        AccountId, BOND_MULTIPLIER, CrowdOrder, CurvePoint, Date, Engine, Error, Fee, Instrument,
+        Money, OptionKind, Price, Product, Qty, Quote, Rates, RepoRate, SWAP_MULTIPLIER, Side,
+        option_names,
     },
     hedge,
-    pricing::{self, Greeks},
+    pricing::{self, Contract, Greeks},
 };
 
 /// The first trading day.
@@ -94,6 +95,8 @@ const INDEX_SCALE: f64 = 5.0;
 /// Yearly dividends on the index and storage costs of oil, in percent.
 const DIVIDENDS: f64 = 1.5;
 const STORAGE: f64 = 2.0;
+/// How many of those who should use an option early do so.
+const MOST: f64 = 0.8;
 /// In percent a year.
 const LOWEST_VOLATILITY: f64 = 5.0;
 const HIGHEST_VOLATILITY: f64 = 300.0;
@@ -387,6 +390,15 @@ impl View {
         STOCKS.iter().map(|(symbol, ..)| whole(symbol)).sum::<f64>() * INDEX_SCALE
     }
 
+    /// The same price as `theory` gives, but quicker for options.
+    pub fn price(&self, instrument: &Instrument) -> f64 {
+        let Product::Option { underlying, kind, strike, expiry } = &instrument.product else {
+            return self.theory(instrument).price;
+        };
+        let dividends = self.dividends_by(underlying, *expiry);
+        self.contract(underlying, *kind, *strike, *expiry, &dividends).price(0.0)
+    }
+
     /// The price without built-up interest, which is how bonds are quoted.
     pub fn theory(&self, instrument: &Instrument) -> Theory {
         match &instrument.product {
@@ -404,15 +416,12 @@ impl View {
             Product::Option { underlying, kind, strike, expiry } => {
                 // A share is worth less once its dividend is paid, and option holders do not get
                 // that money.
-                let paid = self.dividends_until(underlying, *expiry);
-                let (spot, strike) = (self.spot(underlying) - paid, strike.as_f64());
-                let years = self.date.years_until(*expiry).max(0.0);
-                let whole = self.volatility_until(underlying, *expiry);
-                let volatility = whole / 100.0 * skew(spot, strike);
-                let rate = pricing::rate_at(&self.curve, years) / 100.0;
-                let mut greeks =
-                    pricing::black_scholes(*kind, spot, strike, years, rate, volatility);
+                let dividends = self.dividends_by(underlying, *expiry);
+                let contract = self.contract(underlying, *kind, *strike, *expiry, &dividends);
+                let Contract { years, volatility, .. } = contract;
+                let mut greeks = contract.greeks();
                 if years > 0.0 {
+                    let whole = self.volatility_until(underlying, *expiry);
                     // The part of the price that is for a jump on a report stays until that day.
                     let ordinary = self.volatility(underlying) / whole;
                     let decay = greeks.vega * 100.0 * volatility / (2.0 * years);
@@ -450,6 +459,49 @@ impl View {
                 Theory { price, swap: Some(SwapFigures { market_rate, dv01 }), ..Theory::default() }
             }
         }
+    }
+
+    /// The dividends until a date: in how many years they are paid, and how much for a share.
+    fn dividends_by(&self, symbol: &str, date: Date) -> Vec<(f64, f64)> {
+        dividends(symbol, self.date, self.shares(symbol))
+            .take_while(|dividend| dividend.date <= date)
+            .map(|dividend| {
+                (self.date.years_until(dividend.date), dividend.amount.cents() as f64 / 100.0)
+            })
+            .collect()
+    }
+
+    fn contract<'a>(
+        &self,
+        underlying: &str,
+        kind: OptionKind,
+        strike: Price,
+        expiry: Date,
+        dividends: &'a [(f64, f64)],
+    ) -> Contract<'a> {
+        let paid: f64 = dividends.iter().map(|(_, amount)| amount).sum();
+        let (spot, strike) = (self.spot(underlying) - paid, strike.as_f64());
+        let years = self.date.years_until(expiry).max(0.0);
+        let rate = pricing::rate_at(&self.curve, years) / 100.0;
+        let volatility = self.volatility_until(underlying, expiry) / 100.0 * skew(spot, strike);
+        Contract { kind, spot, strike, years, rate, volatility, dividends }
+    }
+
+    /// Whether an option is worth more if it is used this evening than if it is kept until the
+    /// next morning.
+    pub fn is_better_used(&self, option: &Instrument) -> bool {
+        let Product::Option { underlying, kind, strike, expiry } = &option.product else {
+            return false;
+        };
+        if *expiry <= self.date {
+            return false;
+        }
+        let dividends = self.dividends_by(underlying, *expiry);
+        let contract = self.contract(underlying, *kind, *strike, *expiry, &dividends);
+        let morning = self.date.years_until(self.date.next_business_day());
+        let gain = self.spot(underlying) - strike.as_f64();
+        let used = if *kind == OptionKind::Call { gain } else { -gain };
+        used > contract.price(morning) + 0.01
     }
 
     fn note(&self) -> f64 {
@@ -695,7 +747,7 @@ fn list(engine: &mut Engine, instrument: Instrument, spot: Option<f64>) -> Resul
         engine.list(instrument.clone())?;
     }
     if engine.is_listed(&instrument.symbol) && engine.quote(&instrument.symbol).is_none() {
-        let price = spot.unwrap_or_else(|| View::of(engine).theory(&instrument).price);
+        let price = spot.unwrap_or_else(|| View::of(engine).price(&instrument));
         engine.update_quote(quote_around(&instrument, price))?;
     }
     Ok(())
@@ -884,7 +936,7 @@ fn publish(engine: &mut Engine, view: &View) {
     let (stocks, others): (Vec<_>, Vec<_>) =
         instruments.iter().partition(|instrument| instrument.product == Product::Stock);
     for instrument in stocks.into_iter().chain(others) {
-        let quote = quote_around(instrument, view.theory(instrument).price);
+        let quote = quote_around(instrument, view.price(instrument));
         if instrument.product == Product::Stock {
             let crowd = crowd(instrument, engine.date(), &quote);
             engine.update_crowd(&quote.symbol, crowd).expect("simulated prices are valid");
@@ -909,10 +961,28 @@ fn with_repo_rates(curve: Vec<CurvePoint>, volatility: BTreeMap<String, f64>) ->
     Rates { curve, repo, volatility }
 }
 
+/// Everybody who holds an option can use it in the evening, just before the closing auctions. When
+/// that is better than keeping it, most of them do, and those who sold it have to pay.
+fn use_sold_options(engine: &mut Engine) {
+    let view = View::of(engine);
+    let mut sold: Vec<(AccountId, String, i64)> = Vec::new();
+    for account in engine.accounts() {
+        let short = account.positions.iter().filter(|(_, position)| position.qty < 0);
+        sold.extend(short.map(|(symbol, position)| (account.id, symbol.clone(), -position.qty)));
+    }
+    for (account, symbol, qty) in sold {
+        if engine.instrument(&symbol).is_some_and(|option| view.is_better_used(option)) {
+            let used = (0..qty).filter(|_| fastrand::f64() < MOST).count();
+            engine.assign_option(account, &symbol, used as Qty);
+        }
+    }
+}
+
 /// Ends the day, and lists new contracts in place of those that expired. Prices keep moving while
 /// the market is closed, so the next day starts with a jump.
 pub fn next_day(engine: &mut Engine) -> Result<Date, Error> {
     let today = engine.date();
+    use_sold_options(engine);
     let date = engine.end_day();
     planned_splits(engine, today)?;
     pay_dividends(engine, today)?;

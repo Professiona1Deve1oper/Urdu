@@ -101,7 +101,7 @@ fn payoff(engine: &Engine, legs: &[(String, i64)], cost: Money) -> Result<Payoff
     let profit = |price: f64, date| {
         let view = view.at(underlying, price, date);
         let value = |leg: &Leg| {
-            view.theory(leg.instrument).price * leg.qty as f64 * leg.instrument.multiplier as f64
+            view.price(leg.instrument) * leg.qty as f64 * leg.instrument.multiplier as f64
         };
         legs.iter().map(value).sum::<f64>() - paid
     };

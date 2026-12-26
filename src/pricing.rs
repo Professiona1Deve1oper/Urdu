@@ -37,6 +37,124 @@ pub struct Greeks {
     pub theta: f64,
 }
 
+/// Steps in the tree of prices. More are more exact, and slower.
+const STEPS: usize = 60;
+
+/// An option on a stock. Rate and volatility are fractions, and times are in years.
+#[derive(Clone, Copy, Debug)]
+pub struct Contract<'a> {
+    pub kind: OptionKind,
+    /// The price of the stock, less all dividends that it pays until the option expires.
+    pub spot: f64,
+    pub strike: f64,
+    pub years: f64,
+    pub rate: f64,
+    pub volatility: f64,
+    /// When those dividends are paid, and how much for a share.
+    pub dividends: &'a [(f64, f64)],
+}
+
+impl Contract<'_> {
+    /// The price of an option that can be used at any time from `first` on.
+    ///
+    /// Black-Scholes gives the price without that right. A tree of possible prices (Cox, Ross and
+    /// Rubinstein) then tells what the right is worth: once with it and once without, so that
+    /// most of the error of the tree cancels out.
+    pub fn price(&self, first: f64) -> f64 {
+        let right = if self.may_be_early() { self.right_to_use_early(first).price } else { 0.0 };
+        self.without_right().price + right
+    }
+
+    /// The price and how it reacts, for an option that can be used from now on.
+    pub fn greeks(&self) -> Greeks {
+        let plain = self.without_right();
+        if !self.may_be_early() {
+            return plain;
+        }
+        let right = self.right_to_use_early(0.0);
+        let shaky = Contract { volatility: self.volatility + 0.01, ..*self };
+        Greeks {
+            price: plain.price + right.price,
+            delta: plain.delta + right.delta,
+            gamma: plain.gamma + right.gamma,
+            theta: plain.theta + right.theta,
+            vega: plain.vega + shaky.right_to_use_early(0.0).price - right.price,
+        }
+    }
+
+    fn without_right(&self) -> Greeks {
+        let Contract { kind, spot, strike, years, rate, volatility, .. } = *self;
+        black_scholes(kind, spot, strike, years, rate, volatility)
+    }
+
+    fn may_be_early(&self) -> bool {
+        let has_reason = match self.kind {
+            // Only for a dividend. Otherwise it is better to pay the strike later.
+            OptionKind::Call => !self.dividends.is_empty(),
+            // The strike earns interest.
+            OptionKind::Put => self.rate > 0.0,
+        };
+        has_reason && self.years > 0.0 && self.volatility > 0.0 && self.spot > 0.0
+    }
+
+    fn right_to_use_early(&self, first: f64) -> Greeks {
+        let step = self.years / STEPS as f64;
+        let up = (self.volatility * step.sqrt()).exp();
+        let discount = (-self.rate * step).exp();
+        let rise = ((1.0 / discount - 1.0 / up) / (up - 1.0 / up)).clamp(0.0, 1.0);
+        let (rise, fall) = (rise * discount, (1.0 - rise) * discount);
+        let sign = match self.kind {
+            OptionKind::Call => 1.0,
+            OptionKind::Put => -1.0,
+        };
+        let price = |step: usize, ups: usize| self.spot * up.powi(2 * ups as i32 - step as i32);
+        let powers: [f64; STEPS + 1] = std::array::from_fn(|ups| up.powi(2 * ups as i32));
+
+        // For each price after the last step: with the right, and without it.
+        let mut with: [f64; STEPS + 1] =
+            std::array::from_fn(|ups| (sign * (price(STEPS, ups) - self.strike)).max(0.0));
+        let mut without = with;
+        let mut nodes = [[0.0; 3]; 3];
+        for at in (0..STEPS).rev() {
+            for value in [&mut with, &mut without] {
+                for ups in 0..=at {
+                    value[ups] = rise * value[ups + 1] + fall * value[ups];
+                }
+            }
+            let time = at as f64 * step;
+            if time >= first {
+                let later: f64 = self
+                    .dividends
+                    .iter()
+                    .filter(|(paid, _)| *paid > time)
+                    .map(|(_, amount)| amount)
+                    .sum();
+                let (low, less) = (price(at, 0), later - self.strike);
+                for (value, times) in with[..=at].iter_mut().zip(&powers) {
+                    let used = sign * (low * times + less);
+                    // Quicker than `max`, which also looks after values that are not numbers.
+                    *value = if used > *value { used } else { *value };
+                }
+            }
+            if at < 3 {
+                for ups in 0..=at {
+                    nodes[at][ups] = with[ups] - without[ups];
+                }
+            }
+        }
+        let slope = |at: usize, ups: usize| {
+            (nodes[at][ups + 1] - nodes[at][ups]) / (price(at, ups + 1) - price(at, ups))
+        };
+        Greeks {
+            price: nodes[0][0],
+            delta: slope(1, 0),
+            gamma: (slope(2, 1) - slope(2, 0)) / ((price(2, 2) - price(2, 0)) / 2.0),
+            theta: (nodes[2][1] - nodes[0][0]) / (2.0 * step) / 365.0,
+            vega: 0.0,
+        }
+    }
+}
+
 /// Black-Scholes for an option that can only be exercised at expiry. Rate and volatility are
 /// fractions, so 0.25 is 25%.
 pub fn black_scholes(
@@ -171,6 +289,51 @@ mod tests {
         }
         let expired = black_scholes(OptionKind::Put, 90.0, 100.0, 0.0, 0.04, 0.25);
         assert_eq!((expired.price, expired.delta), (10.0, -1.0));
+    }
+
+    #[test]
+    fn the_right_to_use_a_put_early_matches_the_textbook() {
+        // Hull: S=50, K=50, r=10%, vol=40%, 5 months. Without the right it is worth 4.08.
+        let put = Contract {
+            kind: OptionKind::Put,
+            spot: 50.0,
+            strike: 50.0,
+            years: 5.0 / 12.0,
+            rate: 0.1,
+            volatility: 0.4,
+            dividends: &[],
+        };
+        close(put.price(0.0), 4.284, 0.015);
+        close(put.price(1.0), 4.076, 0.001);
+        let at = |spot, years, volatility| Contract { spot, years, volatility, ..put }.greeks();
+        let now = put.greeks();
+        close(now.delta, at(50.5, put.years, 0.4).price - at(49.5, put.years, 0.4).price, 0.01);
+        close(now.gamma, at(50.5, put.years, 0.4).delta - at(49.5, put.years, 0.4).delta, 0.005);
+        close(now.vega, at(50.0, put.years, 0.41).price - now.price, 0.01);
+        close(now.theta, at(50.0, put.years - 1.0 / 365.0, 0.4).price - now.price, 0.002);
+        // Far below the strike there is nothing to wait for.
+        let deep = at(25.0, put.years, 0.4);
+        close(deep.price, 25.0, 0.01);
+        close(deep.delta, -1.0, 0.01);
+        close(deep.gamma, 0.0, 0.005);
+    }
+
+    #[test]
+    fn a_call_is_used_early_only_for_a_dividend() {
+        let call = |dividends| Contract {
+            kind: OptionKind::Call,
+            spot: 99.0,
+            strike: 80.0,
+            years: 0.1,
+            rate: 0.04,
+            volatility: 0.3,
+            dividends,
+        };
+        assert_eq!(call(&[]).price(0.0), call(&[]).price(1.0));
+        // Shares cost 100 now and 99 after the dividend tomorrow, and the time left is worth less.
+        let due = [(1.0 / 365.0, 1.0)];
+        close(call(&due).price(0.0), 20.0, 0.05);
+        close(call(&due).price(1.5 / 365.0), call(&due).price(1.0), 0.001);
     }
 
     #[test]

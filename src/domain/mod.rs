@@ -7,6 +7,7 @@ mod book;
 mod date;
 mod engine;
 mod event;
+mod exercise;
 mod hedges;
 mod instrument;
 mod margin;

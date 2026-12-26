@@ -49,8 +49,12 @@ jumps up or down. The list of stocks shows the next date. Options that end after
 of it, and lose the extra part as soon as the results are out. Of the calls bought the evening before, about
 3 in 10 lost money in simulations even though the stock went up.
 
-**Options.** They can only be used at expiry, and pay the difference in cash. Prices come from the
-Black-Scholes model. The option chain shows how each price reacts: delta is the change when the stock
+**Options.** You can use an option that you hold on any day, and it pays the difference in cash. Selling it
+usually brings more. The exceptions are calls just before a dividend, which only goes to those who have the
+share, and puts far above the price of the stock. If you sold an option, the holders decide: when it is better
+for them, most of them use it in the evening, and you pay. The positions tab warns you.
+
+Prices come from the Black-Scholes model, plus what the right to use the option early is worth. The option chain shows how each price reacts: delta is the change when the stock
 gains 1.00, and "a day costs" is what one contract loses as a day passes.
 
 **Volatility.** Options cost more when people expect a stock to move more. Each stock has its own volatility,
@@ -278,6 +282,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
 | `POST /api/blocks` | One order for several accounts: like an order, but with `"shares": [{"account": 1, "qty": 100}, ...]` |
+| `POST /api/accounts/{id}/use` | Use options that you hold: `{"symbol": "NOVA-15JAN27-185C", "qty": 1}` |
 | `POST /api/accounts/{id}/hedge` | Keep the account independent of a stock: `{"symbol": "NOVA", "band": 10}` trades once it gains and loses like 10 shares or more. `null` turns it off |
 | `POST /api/accounts/{id}/rebalance` | Bring stocks to a part of the account's value, in whole percent: `{"client_order_id": "r1", "targets": {"NOVA": 20, "ATLS": 0}}`. Stocks you leave out stay as they are |
 | `POST /api/accounts/{id}/rebalance/preview` | What that would buy and sell, for a list of `targets` |

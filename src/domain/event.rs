@@ -97,6 +97,9 @@ pub enum Event {
     MarginCalled { account: AccountId, shortfall: Money },
     /// The day's profit or loss on a margined position was paid out in cash.
     PositionSettled { account: AccountId, symbol: String, price: Price },
+    /// Options were used before their last day and paid out at what they were worth, either by the
+    /// account or, if it had sold them, by those who hold them.
+    OptionUsed { account: AccountId, symbol: String, qty: Qty, price: Price, sold: bool },
     /// The instrument ended, and the position was paid out at its final price.
     PositionExpired { account: AccountId, symbol: String, price: Price },
     /// On cash that was left overnight. Negative if the account owed money instead.
@@ -181,6 +184,7 @@ impl Event {
             | Event::MarginCalled { account, .. }
             | Event::PositionSettled { account, .. }
             | Event::PositionExpired { account, .. }
+            | Event::OptionUsed { account, .. }
             | Event::InterestPaid { account, .. }
             | Event::CouponPaid { account, .. }
             | Event::SwapInterestPaid { account, .. }

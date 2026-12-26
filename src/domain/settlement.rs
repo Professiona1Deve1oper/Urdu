@@ -212,7 +212,7 @@ impl Engine {
         Some(Price::from_micros(mid.micros() - mid.micros() % tick.micros()))
     }
 
-    fn final_price(&self, symbol: &str) -> Price {
+    pub(super) fn final_price(&self, symbol: &str) -> Price {
         let instrument = &self.instruments[symbol];
         let Product::Option { underlying, kind, strike, .. } = &instrument.product else {
             return self.settlement_price(symbol).unwrap_or(NOTHING);

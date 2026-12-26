@@ -609,11 +609,24 @@ function showAccount(a) {
   const held = a.positions.filter((p) => p.qty !== 0);
   table('positions', ['Symbol', '#Quantity', '#Average price', '#Value', '#Margin', '#Unrealized', '#Realized', ''],
     held.map((p) => el('tr', '',
-      cell(button(p.symbol, 'price', () => chartSymbol(p.symbol))), cell(shares(p.qty), 'n'), cell(price(p.symbol, p.avg_cost, 2), 'n'),
+      cell(el('div', '', button(p.symbol, 'price', () => chartSymbol(p.symbol)), tonight(p))), cell(shares(p.qty), 'n'), cell(price(p.symbol, p.avg_cost, 2), 'n'),
       cell(amount(p.market_value), 'n'), cell(amount(p.margin), 'n'), cell(signed(p.unrealized), 'n ' + trend(p.unrealized)),
-      cell(signed(p.realized), 'n ' + trend(p.realized)), cell(button('Close', 'small', () => closePosition(p)), 'n'))),
+      cell(signed(p.realized), 'n ' + trend(p.realized)), cell(el('div', 'pair-of-buttons', p.qty > 0 && /[1-9]/.test(p.worth_now ?? '') ? button('Use', 'small', () => useOption(p)) : '', button('Close', 'small', () => closePosition(p))), 'n'))),
     'No positions yet. Negative quantities are short positions.');
   $('positions').dataset.held = JSON.stringify(Object.fromEntries(held.map((p) => [p.symbol, p.qty])));
+}
+
+// Options can be used on any day, by whoever holds them.
+function tonight(p) {
+  if (!p.use_tonight) return '';
+  return el('div', 'quiet tonight', p.qty > 0 ? 'Better used today than kept until tomorrow' : 'Will probably be used against you tonight');
+}
+
+async function useOption(p) {
+  const { bid, multiplier } = find(p.symbol);
+  const worth = (each) => amount((each * multiplier * p.qty).toFixed(2));
+  if (!confirm(`Use ${p.symbol} now? It pays ${worth(p.worth_now)}. Selling at the current price brings ${worth(bid)}, less a fee.`)) return;
+  await act(() => api('POST', `/accounts/${account}/use`, { symbol: p.symbol, qty: p.qty }));
 }
 
 // Fills in the order that would close a position. Nothing is sent until the button is pressed.
@@ -674,6 +687,7 @@ function describe({ event: e }) {
     case 'trading_resumed': return 'Trading resumed';
     case 'margin_called': return `Margin call: ${amount(e.shortfall)} short, so positions are being closed`;
     case 'position_settled': return `${e.symbol} settled for the day at ${e.price}`;
+    case 'option_used': return e.sold ? `${shares(e.qty)} ${e.symbol} that you sold ${e.qty === 1 ? 'was' : 'were'} used by the holders. You paid ${e.price} for each share` : `You used ${shares(e.qty)} ${e.symbol} and were paid ${e.price} for each share`;
     case 'position_expired': return `${e.symbol} ended and was paid out at ${e.price}`;
     case 'interest_paid': return `Interest on your cash: ${signed(e.amount)}`;
     case 'swap_interest_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'charged' : 'paid'} interest, with the floating rate at ${percent(e.floating_bps / 100)}: ${signed(e.amount)}`;

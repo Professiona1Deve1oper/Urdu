@@ -33,7 +33,7 @@ pub enum Product {
         expiry: Date,
         margin_bps: u32,
     },
-    /// Exercised only at expiry, and settled in cash.
+    /// Can be used on any day until it expires, and pays in cash.
     Option {
         underlying: String,
         kind: OptionKind,

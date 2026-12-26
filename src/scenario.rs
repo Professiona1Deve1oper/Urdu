@@ -207,7 +207,7 @@ impl Portfolio {
             };
             let dollars = |money: Money| money.cents() as f64 / 100.0;
             *qty as f64
-                * (market.theory(instrument).price * instrument.multiplier as f64
+                * (market.price(instrument) * instrument.multiplier as f64
                     + dollars(instrument.accrued(market.date))
                     + coupons * dollars(instrument.coupon())
                     + dividends
