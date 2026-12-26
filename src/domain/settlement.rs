@@ -2,7 +2,7 @@
 
 use super::{
     AccountId, Date, Direction, Engine, Error, Event, MarketClose, Money, OptionKind, OrderRequest,
-    Price, Pricing, Product, Qty, Quote, Rejection, Repo, RepoId, RepoRate, Side, Statement,
+    Price, Pricing, Product, Qty, Quote, Rates, Rejection, Repo, RepoId, RepoRate, Side, Statement,
     TimeInForce,
     engine::{conflict, invalid, is_bond, is_swap},
 };
@@ -76,7 +76,8 @@ impl Engine {
             .filter(|quote| is_source(&self.instruments[&quote.symbol]))
             .map(|quote| (quote.symbol.clone(), quote.mid()))
             .collect();
-        let close = MarketClose { date: today, prices, curve: self.rates.curve.clone() };
+        let Rates { curve, volatility, .. } = self.rates.clone();
+        let close = MarketClose { date: today, prices, curve, volatility };
         self.record(Event::MarketClosed { close });
 
         // Stocks that options depend on never expire, so the order does not matter here.

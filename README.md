@@ -48,6 +48,11 @@ can split any stock yourself, below the list of stocks.
 Black-Scholes model. The option chain shows how each price reacts: delta is the change when the stock
 gains 1.00, and "a day costs" is what one contract loses as a day passes.
 
+**Volatility.** Options cost more when people expect a stock to move more. Each stock has its own volatility,
+which wanders, rises when the stock falls, and slowly goes back to what is usual. It also decides how far the
+stock really moves overnight, so on average options are worth what they cost. Below the option chain you see
+how it has changed from day to day, and the profit breakdown shows what that did to you.
+
 **Strategies.** The strategies tab combines a stock and its options into ten classics, such as a covered
 call or an iron condor. It charts the profit at every price, today and at expiry, with the most you can
 gain or lose and the prices where you break even. All parts trade together or not at all. It can also
@@ -83,7 +88,8 @@ happen. It also plays through 1,000 possible nights to show how much you could l
 Whenever your shares and options together gain and lose like more shares than you allow, it buys or sells
 shares to bring that back to zero. These orders pass the same checks as yours. If one is not allowed, for
 example because trading is halted, hedging that stock stops and a message says why. Holding ten NOVA calls
-for ten days, hedging made the result vary about nine times less in simulations, for about 130 in fees.
+for ten days, hedging made the result vary about five times less in simulations, for about 130 in fees. Most of
+what is left comes from changes in volatility, which shares cannot hedge.
 
 ## The rules
 
@@ -277,6 +283,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/payoff?underlying=NOVA` | The same for what the account holds |
 | `GET /api/repos?account=1`, `POST /api/repos` | List or agree repos |
 | `GET /api/market` | The date, the yield curve and every product with its prices |
+| `GET /api/market/volatility/NOVA` | How much a stock is expected to move, in percent a year: now, usually, and at the end of each day |
 | `POST /api/market/split` | Split a stock now, with `symbol` and `into` |
 | `POST /api/market/shock` | Really move the market, with the same body as a scenario |
 | `POST /api/day/end?days=1` | End one or more days, at most 31 |

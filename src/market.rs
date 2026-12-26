@@ -83,6 +83,11 @@ const INDEX_SCALE: f64 = 5.0;
 /// Yearly dividends on the index and storage costs of oil, in percent.
 const DIVIDENDS: f64 = 1.5;
 const STORAGE: f64 = 2.0;
+/// In percent a year.
+const LOWEST_VOLATILITY: f64 = 5.0;
+const HIGHEST_VOLATILITY: f64 = 300.0;
+/// By how many percent of itself volatility rises when a stock falls by 1%.
+const NERVES: f64 = 2.0;
 /// The bond that note futures are based on pays 6% a year for 10 years.
 const NOTE_COUPON: f64 = 6.0;
 
@@ -97,8 +102,8 @@ pub struct View {
     spots: BTreeMap<String, f64>,
     /// How many shares one of the first shares is now, for each stock.
     shares: BTreeMap<String, u32>,
-    /// Added to the volatility of every option.
-    extra_volatility: f64,
+    /// How much each stock is expected to move, in percent a year.
+    volatility: BTreeMap<String, f64>,
 }
 
 /// A sudden change in the market. Moves are in percent and rates in basis points.
@@ -157,7 +162,8 @@ impl View {
     pub fn of(engine: &Engine) -> View {
         let prices = engine.market().map(|(instrument, quote)| (instrument, quote.mid()));
         let shares = |symbol: &str| engine.split_since(symbol, 0);
-        View::from_prices(engine.date(), engine.rates().curve.clone(), prices, shares)
+        let Rates { curve, volatility, .. } = engine.rates();
+        View::from_prices(engine.date(), curve.clone(), volatility, prices, shares)
     }
 
     /// The market as it closed on a day, if that was saved.
@@ -169,12 +175,13 @@ impl View {
             .filter_map(|(symbol, price)| Some((engine.instrument(symbol)?, *price)));
         let shares =
             |symbol: &str| engine.split_since(symbol, 0) / engine.split_since(symbol, event);
-        Some(View::from_prices(date, close.curve.clone(), prices, shares))
+        Some(View::from_prices(date, close.curve.clone(), &close.volatility, prices, shares))
     }
 
     fn from_prices<'a>(
         date: Date,
         curve: Vec<CurvePoint>,
+        volatility: &BTreeMap<String, f64>,
         prices: impl Iterator<Item = (&'a Instrument, Price)>,
         shares_of: impl Fn(&str) -> u32,
     ) -> View {
@@ -193,7 +200,9 @@ impl View {
             }
         }
         let shares = STOCKS.iter().map(|(symbol, ..)| ((*symbol).to_owned(), shares_of(symbol)));
-        View { date, curve, spots, shares: shares.collect(), extra_volatility: 0.0 }
+        let mut levels = usual_volatility();
+        levels.extend(volatility.clone());
+        View { date, curve, spots, shares: shares.collect(), volatility: levels }
     }
 
     pub fn shocked(&self, shock: &Shock) -> View {
@@ -209,7 +218,9 @@ impl View {
         for point in &mut view.curve {
             point.rate += shock.rates / 100.0;
         }
-        view.extra_volatility += shock.volatility / 100.0;
+        for level in view.volatility.values_mut() {
+            *level = (*level + shock.volatility).clamp(LOWEST_VOLATILITY, HIGHEST_VOLATILITY);
+        }
         view.date = view.date.add_days(shock.days);
         for (symbol, spot) in &mut view.spots {
             *spot -= self.dividends_until(symbol, view.date);
@@ -226,13 +237,20 @@ impl View {
         for (symbol, spot) in &mut view.spots {
             let own = normal_draw(random);
             let step = match STOCKS.iter().find(|stock| stock.0 == symbol) {
-                // Half of a stock's risk is shared with all others.
-                Some(stock) => stock.3 / day * (own + mood) * std::f64::consts::FRAC_1_SQRT_2,
+                // Half of a stock's risk is shared with all others. It moves by as much as its
+                // options are priced for, so on average they are worth what they cost.
+                Some(_) => {
+                    let size = self.volatility(symbol) / 100.0 / day;
+                    size * (own + mood) * std::f64::consts::FRAC_1_SQRT_2
+                }
                 None if symbol == OIL => 0.35 / day * own,
                 None => 0.08 / day * own,
             };
             let (low, high) = limits(symbol);
             *spot = (*spot * step.exp()).clamp(low, high);
+            if let Some(level) = view.volatility.get_mut(symbol) {
+                move_volatility(symbol, level, step, normal_draw(random) * 0.04, 0.05);
+            }
         }
         let (shift, tilt) = (normal_draw(random) * 0.05, normal_draw(random) * 0.02);
         move_curve(&mut view.curve, shift, tilt, 0.01);
@@ -251,6 +269,17 @@ impl View {
     /// The prices of stocks, currencies and oil.
     pub fn spots(&self) -> impl Iterator<Item = (&str, f64)> {
         self.spots.iter().map(|(symbol, spot)| (symbol.as_str(), *spot))
+    }
+
+    /// How much a stock is expected to move, in percent a year.
+    pub fn volatility(&self, symbol: &str) -> f64 {
+        self.volatility.get(symbol).copied().unwrap_or(30.0)
+    }
+
+    pub fn with_volatility(&self, symbol: &str, level: f64) -> View {
+        let mut view = self.clone();
+        view.volatility.insert(symbol.to_owned(), level);
+        view
     }
 
     pub fn is_oil(symbol: &str) -> bool {
@@ -274,7 +303,7 @@ impl View {
     pub fn chance(&self, symbol: &str, date: Date, test: impl Fn(f64) -> bool) -> f64 {
         let years = self.date.years_until(date).max(0.0);
         let spot = self.spot(symbol) - self.dividends_until(symbol, date);
-        let volatility = volatility(symbol, spot, spot);
+        let volatility = self.volatility(symbol) / 100.0;
         let growth = pricing::rate_at(&self.curve, years) / 100.0 - volatility * volatility / 2.0;
         let (mut passed, mut all) = (0.0, 0.0);
         for step in -500..=500 {
@@ -331,8 +360,7 @@ impl View {
                 let paid = self.dividends_until(underlying, *expiry);
                 let (spot, strike) = (self.spot(underlying) - paid, strike.as_f64());
                 let years = self.date.years_until(*expiry).max(0.0);
-                let volatility =
-                    (volatility(underlying, spot, strike) + self.extra_volatility).max(0.01);
+                let volatility = self.volatility(underlying) / 100.0 * skew(spot, strike);
                 let rate = pricing::rate_at(&self.curve, years) / 100.0;
                 let greeks = pricing::black_scholes(*kind, spot, strike, years, rate, volatility);
                 Theory {
@@ -393,9 +421,21 @@ fn credit_spread(symbol: &str) -> f64 {
 }
 
 /// Options that pay out when the stock falls cost more, because buyers fear crashes.
-fn volatility(underlying: &str, spot: f64, strike: f64) -> f64 {
-    let usual = STOCKS.iter().find(|stock| stock.0 == underlying).map_or(0.3, |stock| stock.3);
-    if spot <= 0.0 { usual } else { usual * (1.0 - 0.6 * (strike / spot).ln()).clamp(0.5, 2.0) }
+fn skew(spot: f64, strike: f64) -> f64 {
+    if spot <= 0.0 { 1.0 } else { (1.0 - 0.6 * (strike / spot).ln()).clamp(0.5, 2.0) }
+}
+
+/// What volatility tends to go back to, in percent a year.
+pub fn usual_volatility() -> BTreeMap<String, f64> {
+    STOCKS.iter().map(|(symbol, .., usual)| ((*symbol).to_owned(), usual * 100.0)).collect()
+}
+
+/// Changes a volatility by a part of itself. It rises when the stock falls, because people get
+/// nervous, and `pull` is how much of the way back to usual it goes.
+fn move_volatility(symbol: &str, level: &mut f64, stock: f64, own: f64, pull: f64) {
+    let usual = STOCKS.iter().find(|stock| stock.0 == symbol).map_or(0.3, |stock| stock.3) * 100.0;
+    let step = own - NERVES * stock + pull * (usual / *level).ln();
+    *level = (*level * step.exp()).clamp(LOWEST_VOLATILITY, HIGHEST_VOLATILITY);
 }
 
 // ---- Dividends ----
@@ -492,7 +532,7 @@ pub fn list_products(engine: &mut Engine) -> Result<(), Error> {
     }
     if engine.rates().curve.is_empty() {
         let curve = FIRST_CURVE.iter().map(|&(years, rate)| CurvePoint { years, rate }).collect();
-        engine.update_rates(with_repo_rates(curve));
+        engine.update_rates(with_repo_rates(curve, usual_volatility()));
     }
     let cent = Price::from_cents(1);
 
@@ -678,6 +718,9 @@ pub fn tick(engine: &mut Engine) {
         let step = step + pressure(engine, symbol);
         let (low, high) = limits(symbol);
         *spot = (*spot * (1.0 + step)).clamp(low, high);
+        if let Some(level) = view.volatility.get_mut(symbol) {
+            move_volatility(symbol, level, step, draw(0.0015), 0.0002);
+        }
     }
     move_curve(&mut view.curve, draw(0.006), draw(0.003), 0.0002);
     publish(engine, &view);
@@ -728,9 +771,9 @@ fn pressure(engine: &Engine, symbol: &str) -> f64 {
     }
 }
 
-/// Makes a sudden change really happen. Volatility and time stay as they are.
+/// Makes a sudden change really happen, all but the days.
 pub fn shock(engine: &mut Engine, shock: &Shock) {
-    let mut view = View::of(engine).shocked(&Shock { volatility: 0.0, days: 0, ..*shock });
+    let mut view = View::of(engine).shocked(&Shock { days: 0, ..*shock });
     for (symbol, spot) in &mut view.spots {
         let (low, high) = limits(symbol);
         *spot = spot.clamp(low, high);
@@ -752,7 +795,7 @@ fn limits(symbol: &str) -> (f64, f64) {
 
 /// Quotes everything at the new prices, then closes out accounts that lost too much.
 fn publish(engine: &mut Engine, view: &View) {
-    engine.update_rates(with_repo_rates(view.curve.clone()));
+    engine.update_rates(with_repo_rates(view.curve.clone(), view.volatility.clone()));
     let instruments: Vec<Instrument> =
         engine.market().map(|(instrument, _)| instrument.clone()).collect();
     // Stocks come first, because margin on options depends on them.
@@ -772,7 +815,7 @@ fn publish(engine: &mut Engine, view: &View) {
     hedge::run(engine);
 }
 
-fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {
+fn with_repo_rates(curve: Vec<CurvePoint>, volatility: BTreeMap<String, f64>) -> Rates {
     // Loans backed by bonds are safer than other short loans, so they are a little cheaper.
     let repo = REPO_TERMS
         .iter()
@@ -781,7 +824,7 @@ fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {
             RepoRate { days, rate: rate.max(0.0) }
         })
         .collect();
-    Rates { curve, repo }
+    Rates { curve, repo, volatility }
 }
 
 /// Ends the day, and lists new contracts in place of those that expired. Prices keep moving while

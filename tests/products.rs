@@ -39,7 +39,7 @@ fn desk() -> Desk {
     let limits = Limits { max_order_value: money("5000000"), ..Limits::default() };
     let account = engine.open_account("Test", money("100000"), limits).unwrap();
     let repo = [1, 7].map(|days| RepoRate { days, rate: 3.55 }).to_vec();
-    engine.update_rates(Rates { curve: Vec::new(), repo });
+    engine.update_rates(Rates { repo, ..Rates::default() });
     Desk { engine, account, placed: 0 }
 }
 
@@ -188,7 +188,7 @@ fn idle_cash_earns_interest_but_money_from_short_sales_does_not() {
     desk.stock();
     desk.engine.update_rates(Rates {
         curve: vec![CurvePoint { years: 0.25, rate: 4.1 }],
-        repo: Vec::new(),
+        ..Rates::default()
     });
     let cash = desk.cash();
     let interest = cash.prorate(360, 10_000 * 360);
@@ -384,6 +384,83 @@ fn the_market_goes_on_as_if_nothing_happened() {
     assert_eq!(market::next_split("NOVA", desk.engine.date()).map(|split| split.into), None);
 }
 
+// ---- Volatility ----
+
+fn volatility(desk: &Desk, symbol: &str) -> f64 {
+    View::of(&desk.engine).volatility(symbol)
+}
+
+#[test]
+fn volatility_moves_on_its_own_and_goes_back_to_usual() {
+    fastrand::seed(3);
+    let mut desk = full_market("1000000");
+    assert_eq!(volatility(&desk, "NOVA"), 32.0);
+    let mut falls = (0.0, 0);
+    let mut logs = Vec::new();
+    for _ in 0..500 {
+        let before = View::of(&desk.engine);
+        market::tick(&mut desk.engine);
+        let night = View::of(&desk.engine).after_a_night(&mut fastrand::Rng::new());
+        let now = View::of(&desk.engine);
+        if night.spot("NOVA") < now.spot("NOVA") * 0.99 {
+            falls.0 += (night.volatility("NOVA") / now.volatility("NOVA")).ln();
+            falls.1 += 1;
+        }
+        assert_ne!(now.volatility("NOVA"), before.volatility("NOVA"));
+    }
+    let after_a_fall = falls.0 / f64::from(falls.1);
+    assert!((0.02..0.12).contains(&after_a_fall), "people get nervous: {after_a_fall}");
+
+    for _ in 0..400 {
+        market::next_day(&mut desk.engine).unwrap();
+        logs.push((volatility(&desk, "ATLS") / 28.0).ln());
+    }
+    let mean = logs.iter().sum::<f64>() / logs.len() as f64;
+    let spread = (logs.iter().map(|log| (log - mean).powi(2)).sum::<f64>() / 400.0).sqrt();
+    assert!(mean.abs() < 0.15 && (0.08..0.35).contains(&spread), "{mean} {spread}");
+}
+
+#[test]
+fn options_gain_when_volatility_rises() {
+    let mut desk = with_nova_calls("1000000");
+    let before = desk.summary().equity;
+    let more = market::Shock { volatility: 10.0, ..market::Shock::default() };
+    let estimate = portfolio(&desk).profit(&more);
+    let nova = desk.engine.quote("NOVA").unwrap().clone();
+    market::shock(&mut desk.engine, &more);
+    assert_eq!(volatility(&desk, "NOVA"), 42.0);
+    assert_eq!(desk.engine.quote("NOVA").unwrap().mid(), nova.mid(), "the stock stays");
+    let gain = (desk.summary().equity - before).cents() as f64 / 100.0;
+    assert!(gain > 500.0 && (gain / estimate - 1.0).abs() < 0.05, "{gain}, not {estimate}");
+
+    // More is expected to happen overnight too.
+    let calm = full_market("1000000");
+    let swing = |desk: &Desk| {
+        let view = View::of(&desk.engine);
+        let mut random = fastrand::Rng::with_seed(1);
+        let step = |_| (view.after_a_night(&mut random).spot("NOVA") / view.spot("NOVA")).ln();
+        ((0..2_000).map(step).map(|step| step * step).sum::<f64>() / 2_000.0 * 252.0).sqrt()
+    };
+    assert!((swing(&calm) - 0.32).abs() < 0.02 && (swing(&desk) - 0.42).abs() < 0.03);
+}
+
+#[test]
+fn the_breakdown_tells_volatility_from_the_stock() {
+    let mut desk = with_nova_calls("1000000");
+    market::next_day(&mut desk.engine).unwrap();
+    let before = explain::of(&desk.engine, 1, None).unwrap();
+    let more = market::Shock { volatility: 5.0, ..market::Shock::default() };
+    market::shock(&mut desk.engine, &more);
+    let after = explain::of(&desk.engine, 1, None).unwrap();
+    let nova = Some("NOVA");
+    let moved = |cause, symbol| part(&after, cause, symbol) - part(&before, cause, symbol);
+    assert!(moved(Cause::Volatility, nova) > 500.0, "{after:?}");
+    assert_eq!(moved(Cause::Stock, nova), 0.0);
+    assert!(moved(Cause::Trades, None).abs() < 30.0, "{after:?}");
+    assert_eq!(part(&after, Cause::Volatility, Some("ATLS")), 0.0);
+    check_breakdowns(&desk.engine, 1);
+}
+
 // ---- Automatic hedging ----
 
 /// What the account depends on a stock, in shares.
@@ -521,8 +598,9 @@ fn a_profit_is_explained_by_what_the_market_did() {
         (0..20).for_each(|_| market::tick(&mut desk.engine));
         let today = explain::of(&desk.engine, 1, None).unwrap();
         // Nobody traded, so the market explains it all but for rounding and the bid and ask gap.
+        // A cent is worth 50 for five oil futures or swaps, and half of one is rounded twice.
         let rest = part(&today, Cause::Trades, None);
-        assert!(rest.abs() < 60.0, "{today:?}");
+        assert!(rest.abs() < 50.0 + 50.0 + 25.0, "{today:?}");
         assert!(today.parts.len() >= 6, "{today:?}");
     }
     check_breakdowns(&desk.engine, 1);
@@ -887,7 +965,7 @@ fn swap(desk: &mut Desk, maturity: &str) {
 
 fn floating(desk: &mut Desk, rate: f64) {
     let curve = vec![CurvePoint { years: 0.25, rate }];
-    desk.engine.update_rates(Rates { curve, repo: Vec::new() });
+    desk.engine.update_rates(Rates { curve, ..Rates::default() });
 }
 
 /// What the swap paid, without the interest on cash.

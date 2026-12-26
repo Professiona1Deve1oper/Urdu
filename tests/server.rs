@@ -294,6 +294,26 @@ async fn a_profit_is_broken_down_over_http() {
 }
 
 #[tokio::test]
+async fn volatility_is_kept_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let app = start_new(&path).await;
+    send(&app, "POST", "/api/day/end", json!({})).await;
+    send(&app, "POST", "/api/market/shock", json!({ "volatility": 12 })).await;
+    let before = get(&app, "/api/market/volatility/NOVA").await;
+    assert!(before["now"].as_f64().unwrap() > 35.0, "{before}");
+    assert_eq!(before["evenings"].as_array().unwrap().len(), 1);
+    let prices = get(&app, "/api/market").await;
+    drop(app);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let app = start(&path);
+    assert_eq!(get(&app, "/api/market/volatility/NOVA").await, before);
+    assert_eq!(get(&app, "/api/market").await["rates"], prices["rates"]);
+    let (status, _) = send(&app, "GET", "/api/market/volatility/EURUSD", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn a_hedge_goes_on_after_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("urdu.db");

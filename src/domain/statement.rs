@@ -23,4 +23,6 @@ pub struct MarketClose {
     /// Midway between bid and ask, for stocks, currencies and futures.
     pub prices: BTreeMap<String, Price>,
     pub curve: Vec<CurvePoint>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub volatility: BTreeMap<String, f64>,
 }

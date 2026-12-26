@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::{
     domain::{AccountId, Date, Engine, Error, Instrument, Money, Statement},
-    market::View,
+    market::{View, usual_volatility},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -17,6 +17,8 @@ use crate::{
 pub enum Cause {
     /// One stock moved, with everything that depends on it.
     Stock,
+    /// People expect a stock to move more or less than before, which changes option prices.
+    Volatility,
     Currency,
     Oil,
     Rates,
@@ -134,6 +136,12 @@ fn by_market(held: &[(&Instrument, i64)], evening: View, now: &View) -> Vec<Part
         };
         let symbol = (cause != Cause::Oil).then(|| symbol.to_owned());
         parts.push(Part { cause, symbol, amount: step(&view) });
+    }
+    let symbols: Vec<String> = usual_volatility().into_keys().collect();
+    for symbol in symbols {
+        view = view.with_volatility(&symbol, now.volatility(&symbol));
+        let amount = step(&view);
+        parts.push(Part { cause: Cause::Volatility, symbol: Some(symbol), amount });
     }
     view.curve = now.curve.clone();
     parts.push(Part { cause: Cause::Rates, symbol: None, amount: step(&view) });

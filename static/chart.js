@@ -61,7 +61,12 @@ function lineChart(target, { label, points, marks = [], lines = [], second = [],
       draw('text', { x: edge.left - 8, y: y(value) + 4, 'text-anchor': 'end' }, yText(value)),
     );
   }
-  for (const tick of xTicks(first, last, width)) {
+  // Labels that would run into the next one are left out. The last one is the most recent, so it stays.
+  let free = Infinity;
+  for (const tick of [...xTicks(first, last, width)].sort((a, b) => b.x - a.x)) {
+    const half = tick.text.length * 3.6;
+    if (x(tick.x) + half > free) continue;
+    free = x(tick.x) - half - 8;
     svg.append(draw('text', { x: x(tick.x), y: height - 6, 'text-anchor': 'middle' }, tick.text));
   }
   // Reference lines that sit too close together share the first label; the table has them all.

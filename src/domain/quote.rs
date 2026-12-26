@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{Price, Qty, Side};
@@ -46,13 +48,17 @@ impl Quote {
     }
 }
 
-/// Interest rates in percent a year. They are market data, like quotes.
+/// Interest rates and volatility, in percent a year. They are market data, like quotes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rates {
     /// The yield curve: the rate for lending until each point in time.
     pub curve: Vec<CurvePoint>,
     /// The middle repo rate for each term.
     pub repo: Vec<RepoRate>,
+    /// How much each stock is expected to move, which options are priced for. Stocks that are
+    /// missing are as volatile as usual.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub volatility: BTreeMap<String, f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

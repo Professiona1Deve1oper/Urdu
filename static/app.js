@@ -215,11 +215,30 @@ function showChain() {
   const headings = ['A day costs', 'Delta', 'Volatility', 'Bid', 'Ask', 'Strike', 'Bid', 'Ask', 'Delta', 'Volatility', 'A day costs'];
   show('market', el('table', '', el('thead', '', el('tr', '', wide('Calls', 5), el('th', ''), wide('Puts', 5)),
     el('tr', '', ...headings.map((h) => el('th', h === 'Strike' ? 'group' : 'n', h)))), el('tbody', '', ...rows)));
+  showVolatility(underlying).catch(console.error);
   const points = list.filter((i) => i.product.kind === 'call')
     .map((i) => ({ x: Number(i.product.strike), y: i.volatility, text: i.volatility.toFixed(1) + '%' })).sort((a, b) => a.x - b.x);
   lineChart($('smile'), {
     label: 'Volatility by strike price', points, dots: true, xText: (x) => `strike ${x.toFixed(2)}`, yText: (y) => y.toFixed(1) + '%',
     xTicks: () => points.map((p) => ({ x: p.x, text: p.x.toFixed(0) })),
+  });
+}
+
+async function showVolatility(symbol) {
+  const { now, usual, evenings } = await api('GET', `/market/volatility/${symbol}`);
+  if (symbol !== $('underlying').value) return;
+  $('volatile-stock').textContent = symbol;
+  const night = now / Math.sqrt(252);
+  const level = Math.abs(now / usual - 1) < 0.03 ? 'about as usual' : `${now > usual ? 'more' : 'less'} than the usual ${usual.toFixed(0)}%`;
+  $('volatility-now').textContent = `Volatility is ${now.toFixed(1)}% a year, ${level}. On two of three days, that means a move of less than ${night.toFixed(1)}%. The higher it is, the more all options cost.`;
+  const points = [...evenings, { date: market.date, volatility: now }].slice(-60).map((e) => ({ x: new Date(e.date + 'T12:00').getTime(), y: e.volatility, text: e.volatility.toFixed(1) + '%' }));
+  $('volatility-days').hidden = points.length < 2;
+  if (points.length < 2) return;
+  const every = Math.ceil(points.length / 8);
+  const short = (x) => new Date(x).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  lineChart($('volatility-days'), {
+    label: `Volatility of ${symbol} at the end of each day, and now`, points, xText: short, yText: (y) => y.toFixed(1) + '%',
+    xTicks: () => points.filter((_, i) => (points.length - 1 - i) % every === 0).map((p) => ({ x: p.x, text: short(p.x) })),
   });
 }
 
@@ -1037,7 +1056,7 @@ scenario.onsubmit = async (event) => {
   }
 };
 $('shock').onclick = async () => {
-  if (!confirm('Really move the market? Prices and rates change for every account, and stop orders and margin calls can follow. Volatility and days are left out.')) return;
+  if (!confirm('Really move the market? Prices and rates change for every account, and stop orders and margin calls can follow. Days are left out.')) return;
   try {
     await api('POST', '/market/shock', shockOf());
     sayScenario('The market has moved.');
@@ -1070,6 +1089,7 @@ const percentText = (number) => (number > 0 ? '+' : '') + number.toFixed(2) + '%
 const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
 const CAUSES = {
   stock: (p) => [`${p.symbol} moved`, 'The stock, and options and futures that depend on it'],
+  volatility: (p) => [`${p.symbol} volatility`, 'People expect it to move more or less than before, which changes what options cost'],
   currency: (p) => [`${p.symbol} moved`, 'The exchange rate'],
   oil: () => ['Oil moved', 'Futures on oil'],
   rates: () => ['Interest rates moved', 'Bonds and swaps, and a little of every option and future'],

@@ -23,9 +23,9 @@ use crate::{
     desk::{Desk, Stopped},
     domain::{
         AccountId, Alert, Amendment, Auction, Book, Change, Date, Direction, Engine, Error, Event,
-        Exit, Hedge, Instrument, Limits, Money, Order, OrderId, OrderRequest, Pair, PairRequest,
-        Period, Price, Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId, Side, Status,
-        TimeInForce,
+        Exit, Hedge, Instrument, Limits, MarketClose, Money, Order, OrderId, OrderRequest, Pair,
+        PairRequest, Period, Price, Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId, Side,
+        Status, TimeInForce,
     },
     explain::{self, Breakdown},
     export,
@@ -59,6 +59,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/app.js", get(|| async { script(include_str!("../static/app.js")) }))
         .route("/health", get(health))
         .route("/api/market", get(whole_market))
+        .route("/api/market/volatility/{symbol}", get(volatility))
         .route("/api/market/shock", post(shock_market))
         .route("/api/market/split", post(split_stock))
         .route("/api/day/end", post(end_day))
@@ -1398,6 +1399,43 @@ async fn whole_market(State(desk): State<Desk>) -> ApiResult<Json<MarketView>> {
                 })
                 .collect();
             MarketView { date: engine.date(), rates: engine.rates().clone(), instruments }
+        })
+        .await?;
+    Ok(Json(view))
+}
+
+#[derive(Serialize)]
+struct Volatility {
+    /// In percent a year.
+    now: f64,
+    usual: f64,
+    evenings: Vec<Evening>,
+}
+
+#[derive(Serialize)]
+struct Evening {
+    date: Date,
+    volatility: f64,
+}
+
+/// How much a stock is expected to move, now and at the end of each day.
+async fn volatility(
+    State(desk): State<Desk>,
+    symbol: Result<Path<String>, PathRejection>,
+) -> ApiResult<Json<Volatility>> {
+    let Path(symbol) = symbol?;
+    let usual = *market::usual_volatility().get(&symbol).ok_or(Error::NotFound("stock"))?;
+    let view = desk
+        .call(move |engine| {
+            let evening = |close: &MarketClose| Evening {
+                date: close.date,
+                volatility: close.volatility.get(&symbol).copied().unwrap_or(usual),
+            };
+            Volatility {
+                now: View::of(engine).volatility(&symbol),
+                usual,
+                evenings: engine.market_closes().map(evening).collect(),
+            }
         })
         .await?;
     Ok(Json(view))

@@ -1048,6 +1048,11 @@ impl Engine {
         self.market_closes.get(&date).map(|(event, close)| (*event, close))
     }
 
+    /// The market at the end of every day, oldest first.
+    pub fn market_closes(&self) -> impl Iterator<Item = &MarketClose> {
+        self.market_closes.values().map(|(_, close)| close)
+    }
+
     /// One statement for each day that has ended, oldest first.
     pub fn statements(&self, account: AccountId) -> &[Statement] {
         self.statements.get(&account).map_or(&[], Vec::as_slice)

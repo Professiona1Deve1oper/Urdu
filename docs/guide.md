@@ -125,6 +125,9 @@ every day. If losses eat too much of the margin, the system sells for you. That 
    the app does this by itself from now on.
 6. End a few days and open **Where the profit came from** in the performance tab. NOVA and time are now
    the two sides of one bet: large moves up *or* down earn you money, and every day costs you some.
+7. Set **Volatility** to 5 in your own scenario and press **Make it happen**. No stock has moved, but the
+   calls are worth more. This is the risk that selling shares does not take away. To get rid of it, you
+   would have to sell other options.
 
 **Look for:** the grey line (profit today) moves towards the blue one as time passes. Options lose
 value every day, so buyers pay for time and sellers earn it.
