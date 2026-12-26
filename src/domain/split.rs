@@ -127,6 +127,7 @@ impl Engine {
         }
 
         self.split_holdings(symbol, symbol, into);
+        self.split_pairs(symbol, into);
         for old in options {
             let mut new = old.clone();
             if let Product::Option { underlying, kind, strike, expiry } = &mut new.product {

@@ -243,6 +243,26 @@
           <p class="note-line quiet">How much movement the options are priced for. It is higher for low strikes, because people pay extra for protection against a crash.</p>
           <div class="pad"><div id="smile"></div></div>
         </div>
+        <div id="pairs" hidden>
+          <form id="pair" class="chain">
+            <select name="side" aria-label="Side"><option value="buy">Buy</option><option value="sell">Sell</option></select>
+            <input name="first_qty" type="number" min="1" step="1" value="100" aria-label="Quantity of the first stock" required style="width:80px">
+            <select name="first" aria-label="First stock"></select>
+            <span id="pair-other">and sell</span>
+            <input name="second_qty" type="number" min="1" step="1" aria-label="Quantity of the second stock" required style="width:80px">
+            <select name="second" aria-label="Second stock"></select>
+            <label class="quiet" style="display:flex;align-items:center;gap:6px"><span id="pair-limit">when the ratio is at most</span> <input name="limit" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,6})?" title="A ratio such as 2.25" placeholder="now" style="width:90px"></label>
+            <button>Trade the pair</button>
+            <span id="pair-message" role="status"></span>
+          </form>
+          <p class="note-line quiet" id="pair-note"></p>
+          <div class="pad">
+            <span class="key"><span id="pair-title"></span></span>
+            <div id="ratio"></div>
+          </div>
+          <div id="pair-list" class="scroll"></div>
+        </div>
+
         <div id="strategy" hidden>
           <div class="chain">
             <select id="template" aria-label="Strategy"></select>

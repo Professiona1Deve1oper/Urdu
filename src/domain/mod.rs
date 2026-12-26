@@ -11,6 +11,7 @@ mod instrument;
 mod margin;
 mod money;
 mod order;
+mod pair;
 mod quote;
 mod repo;
 mod risk;
@@ -32,6 +33,7 @@ pub use instrument::{
 };
 pub use money::{Money, Price};
 pub use order::{Exit, Order, OrderId, OrderRequest, Pricing, Side, Status, TimeInForce};
+pub use pair::{Pair, PairId, PairRequest, PairStatus, Ratio};
 pub use quote::{CurvePoint, Quote, Rates, RepoRate};
 pub use repo::{Direction, Repo, RepoId};
 pub use risk::Rejection;

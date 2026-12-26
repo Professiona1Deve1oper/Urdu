@@ -151,12 +151,14 @@ const splitForm = $('split');
 function showProducts() {
   const kind = $('products').dataset.value;
   $('chain').hidden = kind !== 'option' && kind !== 'strategy';
-  $('market').hidden = kind === 'strategy';
+  $('market').hidden = kind === 'strategy' || kind === 'pair';
+  $('pairs').hidden = kind !== 'pair';
   $('smile-box').hidden = kind !== 'option';
   $('swap-note').hidden = kind !== 'swap';
   splitForm.hidden = kind !== 'stock';
   $('strategy').hidden = kind !== 'strategy';
   if (kind === 'strategy') return showStrategy();
+  if (kind === 'pair') return showPairs().catch(() => {});
   if (kind === 'option') return showChain();
   const group = (i) => (kind === 'future' ? i.product.underlying : '');
   const end = (i) => i.product.expiry ?? i.product.maturity ?? '';
@@ -306,6 +308,96 @@ $('trade-strategy').onclick = async () => {
     message.className = 'down';
     message.textContent = error.message;
     if (!(error instanceof TypeError)) strategyId = crypto.randomUUID();
+  }
+  await refresh();
+};
+
+// ---- Pairs ----
+
+const pairForm = $('pair');
+let pairId = crypto.randomUUID();
+// Until someone types a quantity for the second stock, it follows the first one.
+let isBalanced = true;
+
+function showPairForm() {
+  const stocks = market.instruments.filter((i) => kindOf(i) === 'stock').map((i) => i.symbol);
+  if (!pairForm.first.options.length) {
+    for (const [i, name] of ['first', 'second'].entries()) {
+      pairForm[name].replaceChildren(...stocks.map((symbol) => new Option(symbol)));
+      pairForm[name].value = ['NOVA', 'ATLS'][i];
+    }
+  }
+  const [first, second] = [find(pairForm.first.value), find(pairForm.second.value)];
+  const isBuy = pairForm.side.value === 'buy';
+  const middle = (i) => (Number(i.bid) + Number(i.ask)) / 2;
+  const [a, b] = [pairForm.first_qty.value * middle(first), pairForm.second_qty.value * middle(second)];
+  if (isBalanced) pairForm.second_qty.value = Math.max(1, Math.round(a / middle(second)));
+  $('pair-other').textContent = isBuy ? 'and sell' : 'and buy';
+  $('pair-limit').textContent = `when the ratio is at ${isBuy ? 'most' : 'least'}`;
+  $('pair-title').textContent = `Price of ${first.symbol} divided by price of ${second.symbol}`;
+  const [up, down] = isBuy ? [first.symbol, second.symbol] : [second.symbol, first.symbol];
+  const uneven = !isBalanced && Math.abs(a / b - 1) > 0.05 ? ` The two sides are worth ${estimate(a)} and ${estimate(b)}, so you also bet on the whole market.` : '';
+  const ratio = isBuy ? first.ask / second.bid : first.bid / second.ask;
+  $('pair-note').textContent = first === second ? 'Choose two different stocks.'
+    : `You earn if ${up} does better than ${down}, even if both fall. You would get a ratio of ${ratio.toFixed(4)} now. Both sides trade together or not at all.${uneven}`;
+}
+
+const pairText = (p) => `${p.side === 'buy' ? 'Buy' : 'Sell'} ${shares(p.first_qty)} ${p.first}, ${p.side === 'buy' ? 'sell' : 'buy'} ${shares(p.second_qty)} ${p.second}`;
+const ratioText = (ratio) => Number(ratio).toFixed(4);
+const pairLimit = (p) => `${ratioText(p.limit)} or ${p.side === 'buy' ? 'lower' : 'higher'}`;
+
+async function showPairs() {
+  showPairForm();
+  const [wanted, first, second] = [account, pairForm.first.value, pairForm.second.value];
+  const [list, chart] = await Promise.all([api('GET', `/pairs?account=${wanted}`), api('GET', `/pairs/chart?account=${wanted}&first=${first}&second=${second}`)]);
+  if (wanted !== account || first !== pairForm.first.value || second !== pairForm.second.value) return;
+  const { points, trades } = chart;
+  const now = Number(points.at(-1)?.price);
+  const waiting = list.filter((p) => p.status === 'waiting' && p.first === first && p.second === second);
+  lineChart($('ratio'), {
+    label: `${first} divided by ${second}`,
+    points: points.map((p) => ({ x: p.at, y: Number(p.price), text: ratioText(p.price) })),
+    marks: trades.map((t) => ({ x: Math.min(t.at, points.at(-1).at), y: Number(t.ratio), up: t.side === 'buy', text: `Pair #${t.pair} traded at ${ratioText(t.ratio)}` })),
+    lines: waiting.filter((p) => Math.abs(p.limit / now - 1) < 0.02).map((p) => ({ y: Number(p.limit), text: `Pair #${p.id} at ${ratioText(p.limit)}` })),
+    xTicks: timeTicks, xText: (x) => clock(x), yText: (y) => y.toFixed(4),
+  });
+  const status = (p) => (p.status === 'waiting' ? 'Waiting' : p.status === 'traded' ? `Traded as orders ${p.orders.map((id) => '#' + id).join(' and ')}` : `Ended: ${p.reason}`);
+  table('pair-list', ['Pair', 'What', '#Ratio wanted', '#Ratio traded', 'Status', ''], list.map((p) => el('tr', '',
+    cell('#' + p.id), cell(pairText(p)), cell(p.limit ? pairLimit(p) : 'Any', 'n'), cell(p.ratio ? ratioText(p.ratio) : '–', 'n'), cell(status(p)),
+    cell(p.status === 'waiting' ? button('Cancel', 'small', () => act(() => api('POST', `/pairs/${p.id}/cancel`)))
+      : p.status === 'traded' ? button('Reverse', 'small', () => reversePair(p)) : '', 'n'))), 'No pairs yet.');
+}
+
+// Fills in the pair that would undo this one. Nothing is sent until the button is pressed.
+function reversePair(p) {
+  isBalanced = false;
+  for (const name of ['first', 'second']) pairForm[name].value = p[name];
+  [pairForm.first_qty.value, pairForm.second_qty.value] = p.undo;
+  pairForm.side.value = p.side === 'buy' ? 'sell' : 'buy';
+  pairForm.limit.value = $('pair-message').textContent = '';
+  showPairs();
+  pairForm.limit.focus();
+}
+pairForm.oninput = (event) => {
+  if (event.target === pairForm.second_qty) isBalanced = false;
+  if ([pairForm.first, pairForm.second, pairForm.first_qty].includes(event.target)) isBalanced = true;
+  if ([pairForm.first, pairForm.second, pairForm.side].includes(event.target)) pairForm.limit.value = '';
+  $('pair-message').textContent = '';
+  showPairs().catch(console.error);
+};
+pairForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const message = $('pair-message');
+  const { side, first, second, first_qty, second_qty, limit } = Object.fromEntries(new FormData(pairForm));
+  try {
+    const pair = await api('POST', '/pairs', { account, client_order_id: pairId, side, first, second, first_qty: Number(first_qty), second_qty: Number(second_qty), limit: limit || null });
+    message.className = pair.status === 'ended' ? 'down' : '';
+    message.textContent = pair.status === 'traded' ? `Done: traded at ${ratioText(pair.ratio)}` : pair.status === 'waiting' ? `Pair #${pair.id} is waiting` : pair.reason;
+    pairId = crypto.randomUUID();
+  } catch (error) {
+    message.className = 'down';
+    message.textContent = error.message;
+    if (!(error instanceof TypeError)) pairId = crypto.randomUUID();
   }
   await refresh();
 };
@@ -538,6 +630,10 @@ function describe({ event: e }) {
     case 'alert_reached': return `Alert: ${e.symbol} ${e.rises ? 'rose' : 'fell'} to ${e.price}`;
     case 'alert_removed': return `Alert for ${e.symbol} at ${e.price} removed`;
     case 'alert_split': return `The stock was split, so an alert now watches for ${e.symbol} at ${e.price}`;
+    case 'pair_placed': return `Pair #${e.pair} placed. ${pairText(e.request)}${e.request.limit ? `, at a ratio of ${pairLimit(e.request)}` : ', at any ratio'}`;
+    case 'pair_traded': return `Pair #${e.pair} traded: ${e.first} against ${e.second} at a ratio of ${ratioText(e.ratio)}`;
+    case 'pair_ended': return `Pair #${e.pair}, ${e.first} against ${e.second}, ended: ${e.reason}`;
+    case 'pair_split': return `A stock was split, so pair #${e.pair} goes on with ${shares(e.first_qty)} ${e.first} and ${shares(e.second_qty)} ${e.second}${e.limit ? `, at a ratio of ${ratioText(e.limit)}` : ''}`;
     case 'dividend_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'dividend owed on your short position' : 'paid a dividend'}: ${signed(e.amount)}`;
     case 'repo_opened': return `Repo #${e.repo.id}: ${e.repo.direction === 'borrow' ? 'borrowed' : 'lent'} ${amount(e.repo.cash)} until ${day(e.repo.end)} against ${shares(e.repo.qty)} ${e.repo.symbol}`;
     case 'repo_closed': return `Repo #${e.repo} ended: ${signed(e.cash)}, including ${signed(e.interest)} interest`;
@@ -972,7 +1068,7 @@ function showPanel(id) {
   $('filter').hidden = id !== 'orders';
   refresh();
 }
-tabs('products', [...PRODUCTS, ['strategy', 'Strategies']], showProducts);
+tabs('products', [...PRODUCTS, ['strategy', 'Strategies'], ['pair', 'Pairs']], showProducts);
 tabs('panels', PANELS, showPanel);
 for (const id of ['underlying', 'expiry']) $(id).onchange = showProducts;
 

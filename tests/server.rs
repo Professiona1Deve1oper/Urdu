@@ -229,6 +229,39 @@ async fn account_rules_survive_a_restart_and_cover_options() {
 }
 
 #[tokio::test]
+async fn a_pair_trades_over_http_or_waits_through_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let app = start_new(&path).await;
+    let mut pair = json!({
+        "account": 1, "client_order_id": "p1", "side": "buy",
+        "first": "NOVA", "first_qty": 1, "second": "ATLS", "second_qty": 2
+    });
+    let (status, traded) = send(&app, "POST", "/api/pairs", pair.clone()).await;
+    assert_eq!((status, &traded["status"]), (StatusCode::CREATED, &json!("traded")), "{traded}");
+    let (_, again) = send(&app, "POST", "/api/pairs", pair.clone()).await;
+    assert_eq!(again, traded);
+    pair["client_order_id"] = json!("p2");
+    pair["limit"] = json!("0.5");
+    let (_, waiting) = send(&app, "POST", "/api/pairs", pair).await;
+    assert_eq!(waiting["status"], "waiting", "{waiting}");
+    drop(app);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let app = start(&path);
+    assert_eq!(get(&app, "/api/pairs?account=1").await, json!([waiting, traded]));
+    let (status, canceled) = send(&app, "POST", "/api/pairs/2/cancel", Value::Null).await;
+    assert_eq!((status, &canceled["status"]), (StatusCode::OK, &json!("ended")));
+    let (status, _) = send(&app, "POST", "/api/pairs/2/cancel", Value::Null).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let chart = get(&app, "/api/pairs/chart?account=1&first=NOVA&second=ATLS").await;
+    assert_eq!(chart["first"], "NOVA");
+    send(&app, "POST", "/api/market/split", json!({ "symbol": "NOVA", "into": 2 })).await;
+    let pairs = get(&app, "/api/pairs?account=1").await;
+    assert_eq!((&pairs[1]["first_qty"], &pairs[1]["undo"]), (&json!(1), &json!([2, 2])));
+}
+
+#[tokio::test]
 async fn an_alert_is_set_over_http_and_goes_off_after_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("urdu.db");

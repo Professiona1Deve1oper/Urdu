@@ -10,8 +10,9 @@ use thiserror::Error;
 
 use super::{
     Account, AccountId, Alert, AlertId, Date, Event, Exit, Instrument, Limits, Money, Order,
-    OrderId, OrderRequest, Period, Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded,
-    Rejection, Repo, RepoId, Side, Statement, Status, Stop, TimeInForce,
+    OrderId, OrderRequest, Pair, PairId, PairStatus, Period, Position, Price, Pricing, Product,
+    Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side, Statement, Status, Stop,
+    TimeInForce,
     auction::CrowdOrder,
     book::{Books, How, Offer},
     margin::{Pending, Terms},
@@ -74,6 +75,8 @@ pub struct Engine {
     pub(super) alert_count: u64,
     /// The alerts that have not gone off yet, by symbol.
     pub(super) watched: HashMap<String, BTreeSet<AlertId>>,
+    pub(super) pairs: BTreeMap<PairId, Pair>,
+    pub(super) waiting_pairs: BTreeSet<PairId>,
     pub(super) rates: Rates,
     pub(super) orders: BTreeMap<OrderId, Order>,
     history: HashMap<OrderId, Vec<Recorded>>,
@@ -253,6 +256,7 @@ impl Engine {
             Period::Day => "the daily loss limit was reached",
             Period::Week => "the weekly loss limit was reached",
         };
+        self.end_pairs(id, reason);
         for order in self.open_orders(id) {
             // Exits only make positions smaller, so they are needed now more than ever.
             if !self.orders[&order].is_exit() {
@@ -461,6 +465,26 @@ impl Engine {
         client_order_id: &str,
         legs: &[(String, i64)],
     ) -> Result<Vec<OrderId>, Error> {
+        let requests = self.orders_together(account, client_order_id, legs)?;
+        let mut placed = Vec::new();
+        for request in &requests {
+            placed.extend(self.placed_before(request)?);
+        }
+        if placed.len() == requests.len() {
+            return Ok(placed);
+        }
+        self.check_offered(&requests)?;
+        self.check_together(&requests)?;
+        Ok(self.trade_together(requests))
+    }
+
+    /// The orders that buy and sell several instruments at the market price.
+    pub(super) fn orders_together(
+        &self,
+        account: AccountId,
+        client_order_id: &str,
+        legs: &[(String, i64)],
+    ) -> Result<Vec<OrderRequest>, Error> {
         if !(1..=MAX_LEGS).contains(&legs.len()) {
             return invalid(format!("choose 1 to {MAX_LEGS} parts"));
         }
@@ -486,29 +510,38 @@ impl Engine {
                 parent: None,
             })
             .collect();
-        let mut placed = Vec::new();
-        for request in &requests {
-            placed.extend(self.placed_before(request)?);
-        }
-        if placed.len() == requests.len() {
-            return Ok(placed);
-        }
-        if !placed.is_empty() {
-            return conflict("this client_order_id was already used for a different order");
-        }
-
-        self.enforce_loss_limit(account);
-        let mut after = self.account(account)?.clone();
+        self.account(account)?;
         for request in &requests {
             self.validate(request)?;
-            let OrderRequest { symbol, side, qty, .. } = request;
-            let (side, qty) = (*side, *qty);
-            let (instrument, quote) = (&self.instruments[symbol], &self.quotes[symbol]);
-            if qty > quote.size_for(side) {
-                let offered = quote.size_for(side);
+        }
+        Ok(requests)
+    }
+
+    /// Whether the market offers enough for all of these orders right now.
+    pub(super) fn check_offered(&self, requests: &[OrderRequest]) -> Result<(), Error> {
+        for OrderRequest { symbol, side, qty, .. } in requests {
+            let offered = self.quotes[symbol].size_for(*side);
+            if *qty > offered {
                 return conflict(format!("only {offered} of {symbol} are on offer right now"));
             }
-            let price = quote.price_for(side);
+        }
+        Ok(())
+    }
+
+    /// The checks before several new orders trade together, with the money they need in total.
+    pub(super) fn check_together(&mut self, requests: &[OrderRequest]) -> Result<(), Error> {
+        for request in requests {
+            if self.placed_before(request)?.is_some() {
+                return conflict("this client_order_id was already used for a different order");
+            }
+        }
+        let account = requests[0].account;
+        self.enforce_loss_limit(account);
+        let mut after = self.account(account)?.clone();
+        for OrderRequest { symbol, side, qty, .. } in requests {
+            let (side, qty) = (*side, *qty);
+            let (instrument, price) =
+                (&self.instruments[symbol], self.quotes[symbol].price_for(side));
             let position = after.positions.entry(symbol.clone()).or_default();
             after.cash += position.trade(instrument, side, qty, price);
             after.cash -= instrument.fee.total(instrument.value(price, qty as i64), qty);
@@ -516,19 +549,23 @@ impl Engine {
         }
         let funds = self.funds(&self.accounts[&account], None, None);
         let funds_after = self.funds(&after, None, None);
-        for request in &requests {
+        for request in requests {
             let order = Order::new(self.next_order_id(), request.clone());
             let standing = Standing { funds, funds_after, ..self.standing(&order) };
             risk::check(&standing, &order, request.qty, request.pricing)?;
         }
+        Ok(())
+    }
 
-        for request in requests {
+    /// Only for orders that passed all the checks just now.
+    pub(super) fn trade_together(&mut self, requests: Vec<OrderRequest>) -> Vec<OrderId> {
+        let trade = |request| {
             let order = self.next_order_id();
-            placed.push(order);
             self.accept(order, request);
             self.trade(order);
-        }
-        Ok(placed)
+            order
+        };
+        requests.into_iter().map(trade).collect()
     }
 
     pub fn cancel(&mut self, id: OrderId) -> Result<(), Error> {
@@ -876,6 +913,7 @@ impl Engine {
     }
 
     pub(super) fn cancel_all(&mut self, account: AccountId, reason: &str) {
+        self.end_pairs(account, reason);
         for order in self.open_orders(account) {
             self.record(Event::OrderCanceled {
                 order,
@@ -1254,6 +1292,24 @@ impl Engine {
                 (alert.symbol, alert.price) = (symbol.clone(), *price);
                 self.watch(*id, true);
             }
+            Event::PairPlaced { pair: id, request } => {
+                self.pairs.insert(*id, Pair::new(*id, request.clone(), recorded.at));
+                self.waiting_pairs.insert(*id);
+            }
+            Event::PairTraded { pair: id, ratio, orders, .. } => {
+                let pair = self.finish_pair(*id, PairStatus::Traded, recorded.at);
+                (pair.ratio, pair.orders) = (Some(*ratio), orders.clone());
+                pair.traded_in = Some(recorded.seq);
+            }
+            Event::PairEnded { pair: id, reason, .. } => {
+                let pair = self.finish_pair(*id, PairStatus::Ended, recorded.at);
+                pair.reason = Some(reason.clone());
+            }
+            Event::PairSplit { pair: id, first_qty, second_qty, limit, .. } => {
+                let request = &mut self.pairs.get_mut(id).expect(UNKNOWN).request;
+                (request.first_qty, request.second_qty) = (*first_qty, *second_qty);
+                request.limit = *limit;
+            }
             Event::RepoOpened { repo } => {
                 self.repo_count += 1;
                 self.account_mut(repo.account).cash -= repo.value(repo.start);
@@ -1389,7 +1445,7 @@ fn validate_share(pct: Option<u32>) -> Result<(), Error> {
     }
 }
 
-fn validate_client_id(id: &str) -> Result<(), Error> {
+pub(super) fn validate_client_id(id: &str) -> Result<(), Error> {
     if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_graphic()) {
         return invalid("client_order_id must be 1 to 64 letters, digits or symbols");
     }

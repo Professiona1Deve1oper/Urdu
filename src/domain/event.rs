@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AccountId, AlertId, Date, Exit, Instrument, Limits, Money, OrderId, OrderRequest, Period,
-    Price, Pricing, Qty, Repo, RepoId, Statement,
+    AccountId, AlertId, Date, Exit, Instrument, Limits, Money, OrderId, OrderRequest, PairId,
+    PairRequest, Period, Price, Pricing, Qty, Ratio, Repo, RepoId, Side, Statement,
 };
 
 /// Everything that can happen. The journal of these events is the system of record.
@@ -116,6 +116,30 @@ pub enum Event {
     /// The stock was split, so this is the price and the symbol from now on.
     AlertSplit { alert: AlertId, account: AccountId, symbol: String, price: Price },
 
+    PairPlaced { pair: PairId, request: PairRequest },
+    /// Both stocks traded, each with an order of its own. `side` is that of the first.
+    PairTraded {
+        pair: PairId,
+        account: AccountId,
+        side: Side,
+        first: String,
+        second: String,
+        ratio: Ratio,
+        orders: Vec<OrderId>,
+    },
+    /// It ended without a trade.
+    PairEnded { pair: PairId, account: AccountId, first: String, second: String, reason: String },
+    /// One of the stocks was split, so the pair goes on with these numbers.
+    PairSplit {
+        pair: PairId,
+        account: AccountId,
+        first: String,
+        second: String,
+        first_qty: Qty,
+        second_qty: Qty,
+        limit: Option<Ratio>,
+    },
+
     RepoOpened { repo: Repo },
     /// `cash` is the change in the account's cash, and `interest` the part of it that is interest.
     RepoClosed { account: AccountId, repo: RepoId, cash: Money, interest: Money },
@@ -158,7 +182,11 @@ impl Event {
             | Event::AlertReached { account, .. }
             | Event::AlertRemoved { account, .. }
             | Event::AlertSplit { account, .. }
+            | Event::PairTraded { account, .. }
+            | Event::PairEnded { account, .. }
+            | Event::PairSplit { account, .. }
             | Event::RepoClosed { account, .. } => Some(*account),
+            Event::PairPlaced { request, .. } => Some(request.account),
             Event::RepoOpened { repo } => Some(repo.account),
             _ => None,
         }

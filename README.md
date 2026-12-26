@@ -21,7 +21,7 @@ Then open <http://localhost:8080>. You start with one account holding 1,000,000.
 
 There are no logins, so keep it on your own computer. Anyone who can reach the server can trade.
 
-New to this? The [learning guide](docs/guide.md) has twelve short lessons to try, with the code behind
+New to this? The [learning guide](docs/guide.md) has short lessons to try, with the code behind
 each one.
 
 ## The products
@@ -173,6 +173,15 @@ sold to pay the debt.
 A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
 an option covered by a bought one with the same expiry needs only what the pair can lose.
 
+**Pairs.** The pairs tab buys one stock and sells another as a single trade. You earn if the first does
+better than the second, even if both fall. The quantity of the second follows from the first, so that both
+sides are worth the same, unless you type your own. Trade at once, or wait for a *ratio*, which is the
+first price divided by the second. The ratio that counts is the one you would really get, buying at the ask
+and selling at the bid. Both sides trade together or not at all, so a pair for more shares than are on
+offer goes on waiting. A waiting pair sets no money aside. It is checked when you place it and again when it
+trades, and ends if there is too little money by then. It also ends when trading is halted or a loss limit is
+reached, and it follows a stock split. An account can have 50 waiting.
+
 **Price alerts.** Choose a price below the chart, and a message at the top tells you when the product gets
 there. It stays until you dismiss it, and the browser tab shows how many there are. The price that counts
 is the middle between bid and ask. An alert goes off once, places no order, and also works while the
@@ -232,6 +241,8 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
 | `POST /api/blocks` | One order for several accounts: like an order, but with `"shares": [{"account": 1, "qty": 100}, ...]` |
+| `POST /api/pairs` | Buy one stock and sell another: `{"account": 1, "client_order_id": "p1", "side": "buy", "first": "NOVA", "first_qty": 100, "second": "ATLS", "second_qty": 222, "limit": "2.21"}`. Without `limit` it trades at once or not at all |
+| `GET /api/pairs?account=1`, `POST /api/pairs/{id}/cancel` | List the latest pairs, or cancel a waiting one |
 | `POST /api/strategies` | Trade several parts together: `{"account": 1, "client_order_id": "s1", "legs": [{"symbol": "NOVA", "qty": 100}, ...]}`, with negative quantities to sell |
 | `POST /api/strategies/preview` | Profit at every price for a list of `legs` |
 | `GET /api/accounts/{id}/payoff?underlying=NOVA` | The same for what the account holds |
@@ -315,7 +326,7 @@ the settings to connect with:
   so none can get lost.
 - `src/domain/book.rs` finds whom an order trades with, `src/domain/auction.rs` finds the closing price,
   `src/domain/split.rs` splits stocks, `src/domain/alert.rs` watches prices,
-  and `src/domain/block.rs` shares orders fairly.
+  `src/domain/pair.rs` trades one stock against another, and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
   options earn, `src/performance.rs` looks back at each day, and `src/export.rs` writes the files for

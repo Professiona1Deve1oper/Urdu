@@ -383,6 +383,193 @@ fn the_market_goes_on_as_if_nothing_happened() {
     assert_eq!(market::next_split("NOVA", desk.engine.date()).map(|split| split.into), None);
 }
 
+// ---- Pairs ----
+
+/// NOVA costs about twice as much as ATLS.
+fn pair_desk() -> Desk {
+    let mut desk = desk();
+    for symbol in ["NOVA", "ATLS"] {
+        desk.list(symbol, "0.01", 1, Product::Stock);
+    }
+    desk.quote("NOVA", "100.00", "100.10");
+    desk.quote("ATLS", "50.00", "50.05");
+    desk
+}
+
+fn pair(id: &str, side: Side, limit: Option<&str>) -> PairRequest {
+    PairRequest {
+        account: 1,
+        client_order_id: id.into(),
+        side,
+        first: "NOVA".into(),
+        first_qty: 100,
+        second: "ATLS".into(),
+        second_qty: 200,
+        limit: limit.map(price),
+    }
+}
+
+fn status(desk: &Desk, id: u64) -> PairStatus {
+    desk.engine.pair(id).unwrap().status
+}
+
+#[test]
+fn a_pair_earns_from_the_difference_and_not_from_the_market() {
+    let mut desk = pair_desk();
+    let id = desk.engine.place_pair(pair("a", Buy, None)).unwrap();
+    let traded = desk.engine.pair(id).unwrap().clone();
+    // Bought at 100.10 and sold at 50.00.
+    assert_eq!((traded.status, traded.ratio), (PairStatus::Traded, Some(price("2.002"))));
+    assert_eq!(traded.orders.len(), 2);
+    let summary = desk.summary();
+    assert_eq!(summary.account.position_qty("NOVA"), 100);
+    assert_eq!(summary.account.position_qty("ATLS"), -200);
+    assert_eq!(desk.engine.place_pair(pair("a", Buy, None)), Ok(id), "asked again");
+    assert!(matches!(desk.engine.place_pair(pair("a", Sell, None)), Err(Error::Conflict(_))));
+    assert_eq!(desk.engine.orders(1).len(), 2);
+
+    let before = desk.summary().equity;
+    desk.quote("NOVA", "80.00", "80.10");
+    desk.quote("ATLS", "39.95", "40.00");
+    let change = desk.summary().equity - before;
+    assert_eq!(change, money("10.00"), "everything fell by a fifth");
+    desk.quote("NOVA", "84.00", "84.10");
+    assert_eq!(desk.summary().equity - before - change, money("400.00"));
+}
+
+#[test]
+fn a_pair_trades_completely_or_not_at_all() {
+    let mut desk = pair_desk();
+    let mut refuse = |change: fn(&mut PairRequest)| {
+        let mut request = pair("x", Buy, None);
+        change(&mut request);
+        let error = desk.engine.place_pair(request).unwrap_err();
+        assert_eq!((desk.engine.orders(1).len(), desk.engine.pairs(1).count()), (0, 0));
+        error
+    };
+    assert!(matches!(refuse(|pair| pair.second_qty = 1_001), Error::Conflict(_)));
+    assert!(matches!(refuse(|pair| pair.second_qty = 0), Error::Invalid(_)));
+    assert!(matches!(refuse(|pair| pair.second = "NOVA".into()), Error::Invalid(_)));
+    assert!(matches!(refuse(|pair| pair.limit = Some(price("0"))), Error::Invalid(_)));
+    assert!(matches!(refuse(|pair| pair.client_order_id = String::new()), Error::Invalid(_)));
+    assert_eq!(refuse(|pair| pair.second = "NONE".into()), Error::NotFound("stock"));
+    assert_eq!(refuse(|pair| pair.account = 9), Error::NotFound("account"));
+    // With a limit, too little money is noticed right away and not only when it trades.
+    let rich = |pair: &mut PairRequest| {
+        (pair.first_qty, pair.second_qty, pair.limit) = (900, 900, Some(price("1")));
+    };
+    assert!(matches!(refuse(rich), Error::Rejected(Rejection::Funds { .. })));
+}
+
+#[test]
+fn a_waiting_pair_trades_at_its_ratio_or_better() {
+    let mut desk = pair_desk();
+    let buy = desk.engine.place_pair(pair("buy", Buy, Some("1.9"))).unwrap();
+    let sell = desk.engine.place_pair(pair("sell", Sell, Some("2.1"))).unwrap();
+    // The middle prices are at the ratio, but nobody can trade at those.
+    desk.quote("NOVA", "94.95", "95.05");
+    desk.quote("ATLS", "50.00", "50.05");
+    desk.engine.trade_pairs();
+    assert_eq!(
+        (status(&desk, buy), status(&desk, sell)),
+        (PairStatus::Waiting, PairStatus::Waiting)
+    );
+
+    // Now the ratio is good enough, but there are too few shares.
+    let few = Quote {
+        symbol: "NOVA".into(),
+        bid: price("94.90"),
+        ask: price("95.00"),
+        bid_size: 1_000,
+        ask_size: 99,
+    };
+    desk.engine.update_quote(few).unwrap();
+    desk.engine.trade_pairs();
+    assert_eq!((status(&desk, buy), desk.engine.orders(1).len()), (PairStatus::Waiting, 0));
+    desk.quote("NOVA", "94.90", "95.00");
+    desk.engine.trade_pairs();
+    assert_eq!(desk.engine.pair(buy).unwrap().ratio, Some(price("1.9")));
+
+    desk.quote("NOVA", "106.00", "106.10");
+    desk.engine.trade_pairs();
+    assert_eq!(status(&desk, sell), PairStatus::Traded);
+    assert!(desk.engine.pair(sell).unwrap().ratio.unwrap() >= price("2.1"));
+    assert!(desk.summary().account.positions.values().all(|position| position.qty == 0));
+    assert!(matches!(desk.engine.cancel_pair(sell), Err(Error::Conflict(_))));
+}
+
+#[test]
+fn waiting_pairs_end_when_trading_stops_or_the_money_is_gone() {
+    let mut desk = pair_desk();
+    let halted = desk.engine.place_pair(pair("a", Buy, Some("1.5"))).unwrap();
+    desk.engine.halt(1, "").unwrap();
+    assert_eq!(status(&desk, halted), PairStatus::Ended);
+    let refused = desk.engine.place_pair(pair("b", Buy, Some("1.5")));
+    assert!(matches!(refused, Err(Error::Rejected(_))), "{refused:?}");
+    desk.engine.resume(1).unwrap();
+
+    let poor = desk.engine.place_pair(pair("c", Buy, Some("1.9"))).unwrap();
+    desk.place("NOVA", Buy, 990, Pricing::Market);
+    desk.quote("NOVA", "94.00", "94.10");
+    desk.engine.trade_pairs();
+    let ended = desk.engine.pair(poor).unwrap();
+    assert!(ended.reason.as_ref().unwrap().contains("not enough funds"), "{ended:?}");
+    assert!(ended.orders.is_empty());
+    assert_eq!(desk.summary().account.position_qty("ATLS"), 0);
+
+    desk.place("NOVA", Sell, 900, Pricing::Market);
+    let stopped = desk.engine.place_pair(pair("d", Buy, Some("1.5"))).unwrap();
+    desk.engine.set_loss_limit(1, Period::Day, Some(money("100"))).unwrap();
+    desk.engine.enforce_loss_limits();
+    assert_eq!(status(&desk, stopped), PairStatus::Ended);
+}
+
+#[test]
+fn a_waiting_pair_follows_a_split_of_either_stock() {
+    let mut desk = pair_desk();
+    let buy = desk.engine.place_pair(pair("buy", Buy, Some("1.9"))).unwrap();
+    let sell = desk.engine.place_pair(pair("sell", Sell, Some("2.1"))).unwrap();
+    let odd = desk.engine.place_pair(pair("odd", Buy, Some("1.900001"))).unwrap();
+    desk.engine.split("NOVA", 4).unwrap();
+    let now = |desk: &Desk, id| {
+        let request = &desk.engine.pair(id).unwrap().request;
+        (request.first_qty, request.second_qty, request.limit.unwrap())
+    };
+    assert_eq!(now(&desk, buy), (400, 200, price("0.475")));
+    assert_eq!(now(&desk, sell), (400, 200, price("0.525")));
+    assert_eq!(now(&desk, odd).2, price("0.475"), "never worse than what was asked for");
+    desk.engine.split("ATLS", 2).unwrap();
+    assert_eq!(now(&desk, buy), (400, 400, price("0.95")));
+    desk.engine.trade_pairs();
+    assert_eq!(status(&desk, buy), PairStatus::Waiting, "a split is not a change in price");
+    assert_eq!(desk.engine.place_pair(pair("buy", Buy, Some("1.9"))), Ok(buy), "asked again");
+    let replayed = Engine::replay(desk.engine.take_unsaved());
+    assert!(replayed.pairs(1).eq(desk.engine.pairs(1)));
+}
+
+/// Prices arrive one after the other. A new one next to an old one is not a ratio.
+#[test]
+fn a_crash_of_all_stocks_does_not_set_off_a_pair() {
+    fastrand::seed(3);
+    let mut desk = full_market("1000000");
+    let mut ids = Vec::new();
+    for (first, second) in [("NOVA", "ATLS"), ("ATLS", "NOVA")] {
+        let middle = |symbol: &str| desk.engine.quote(symbol).unwrap().mid().as_f64();
+        let now = middle(first) / middle(second);
+        for (side, away) in [(Buy, 0.95), (Sell, 1.05)] {
+            let mut request = pair(&ids.len().to_string(), side, None);
+            (request.first, request.second) = (first.into(), second.into());
+            (request.first_qty, request.second_qty) = (10, 10);
+            request.limit = Some(Price::nearest(now * away, price("0.0001")));
+            ids.push(desk.engine.place_pair(request).unwrap());
+        }
+    }
+    for stocks in [-20.0, 30.0] {
+        market::shock(&mut desk.engine, &market::Shock { stocks, ..market::Shock::default() });
+    }
+    assert!(ids.iter().all(|id| status(&desk, *id) == PairStatus::Waiting));
+}
+
 // ---- Price alerts ----
 
 #[test]
@@ -991,6 +1178,9 @@ fn the_books_balance_across_all_products() {
         "alert_split",
         "margin_called",
         "order_filled",
+        "pair_ended",
+        "pair_split",
+        "pair_traded",
         "order_triggered",
         "position_expired",
         "position_settled",
@@ -1000,6 +1190,28 @@ fn the_books_balance_across_all_products() {
     ] {
         assert!(seen.contains(kind), "{kind} never happened: {seen:?}");
     }
+}
+
+fn try_a_pair(desk: &mut Desk, listed: &[(Instrument, Quote)], step: u64) {
+    let stocks: Vec<&Quote> = listed
+        .iter()
+        .filter(|(stock, _)| stock.product == Product::Stock)
+        .map(|(_, quote)| quote)
+        .collect();
+    let [first, second] = [0, 1].map(|_| stocks[fastrand::usize(..stocks.len())]);
+    let ratio = first.mid().as_f64() / second.mid().as_f64();
+    let near = Price::nearest(ratio * (0.9 + fastrand::f64() * 0.2), price("0.000001"));
+    let _ = desk.engine.place_pair(PairRequest {
+        account: desk.account,
+        client_order_id: format!("pair{step}"),
+        side: if fastrand::bool() { Buy } else { Sell },
+        first: first.symbol.clone(),
+        first_qty: fastrand::u64(1..=60),
+        second: second.symbol.clone(),
+        second_qty: fastrand::u64(1..=60),
+        limit: (fastrand::u32(0..4) > 0).then_some(near),
+    });
+    let _ = desk.engine.cancel_pair(fastrand::u64(1..=30));
 }
 
 /// Returns the kinds of events that happened.
@@ -1054,6 +1266,7 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
                 let near = Price::from_micros(near);
                 let _ = desk.engine.set_alert(desk.account, &instrument.symbol, near);
                 let _ = desk.engine.remove_alert(fastrand::u64(1..=20));
+                try_a_pair(&mut desk, &listed, step);
             }
             13 if fastrand::u32(0..4) == 0 => {
                 let move_by = |most: f64| (fastrand::f64() * 2.0 - 1.0) * most;
@@ -1119,6 +1332,18 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     assert!(replayed.orders(desk.account).eq(desk.engine.orders(desk.account)));
     assert!(replayed.repos(desk.account).eq(desk.engine.repos(desk.account)));
     assert!(replayed.alerts(desk.account).eq(desk.engine.alerts(desk.account)));
+    assert!(replayed.pairs(desk.account).eq(desk.engine.pairs(desk.account)));
+    for pair in desk.engine.pairs(desk.account) {
+        assert_eq!(pair.orders.len(), if pair.status == PairStatus::Traded { 2 } else { 0 });
+        for order in pair.orders.iter().map(|id| desk.engine.order(*id).unwrap()) {
+            assert_eq!(order.status, Status::Filled, "both or neither");
+        }
+        // The limit stays as it was when the pair traded, and so does the ratio.
+        if let (Some(ratio), Some(limit)) = (pair.ratio, pair.request.limit) {
+            let is_kept = if pair.request.side == Buy { ratio <= limit } else { ratio >= limit };
+            assert!(is_kept, "{pair:?}");
+        }
+    }
     for alert in desk.engine.alerts(desk.account).filter(|alert| alert.reached_at.is_none()) {
         let now = desk.engine.quote(&alert.symbol).expect("only listed products").mid();
         assert!(if alert.rises { now < alert.price } else { now > alert.price }, "{alert:?}");

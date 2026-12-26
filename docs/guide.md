@@ -1,6 +1,6 @@
 # Learn from Urdu
 
-Twelve short lessons. Each has something to try on the trading screen, what to look for, and the code
+Seventeen short lessons. Each has something to try on the trading screen, what to look for, and the code
 behind it. They build on each other, but you can stop anywhere. Start the app first:
 
 ```bash
@@ -290,7 +290,30 @@ fall as well, and everybody with a future on it would lose money.
 **Read:** `split_limit` and `split_stop` in `src/domain/split.rs`. They round in different directions.
 Why? The test `open_orders_go_on_after_a_split_and_never_at_a_worse_price` has the answer.
 
-### 16. Break it on purpose
+### 16. One stock against another
+
+Suppose you think NOVA is a better company than ATLS, but you have no idea where the market is going. Buy
+one and sell the other for the same amount of money. If everything falls by a tenth, you lose on one side
+what you earn on the other.
+
+1. Open the **Pairs** tab, choose to buy 100 **NOVA** and sell **ATLS**, and trade the pair.
+2. Write down **Total value**. Make all stocks fall by 10% on the **Risk** tab, and look again.
+3. Now type 1 as the quantity of the second stock, trade that as well, and make stocks fall once more.
+
+**Look for:** the first pair hardly noticed the crash. The second one did, because it is nearly all NOVA.
+
+Do not expect to get rich with it here. In real markets some traders bet that the ratio of two similar
+companies comes back to where it usually is. These prices are random, so the ratio has no such habit, and
+each trade costs you the gap between bid and ask twice.
+
+There is a trap in the code. Prices arrive one after the other. In the middle of a crash there is a moment
+when one stock has its new price and the other still has the old one, and the ratio of those two never
+existed. So waiting pairs are only looked at when every price is in.
+
+**Read:** `trade_pairs` in `src/domain/pair.rs`, where it is called in `publish` in `src/market.rs`, and the
+test `a_crash_of_all_stocks_does_not_set_off_a_pair`.
+
+### 17. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.

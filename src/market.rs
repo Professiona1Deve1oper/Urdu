@@ -724,6 +724,7 @@ fn publish(engine: &mut Engine, view: &View) {
     }
     engine.enforce_margin();
     engine.enforce_loss_limits();
+    engine.trade_pairs();
 }
 
 fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {
@@ -831,6 +832,21 @@ impl History {
                 points.pop_front();
             }
         }
+    }
+
+    /// How many shares of the second stock one share of the first was worth, oldest first.
+    pub fn ratios(&self, first: &str, second: &str) -> Vec<Point> {
+        let points = |symbol| self.points.get(symbol).into_iter().flatten().rev();
+        let mut ratios: Vec<Point> = points(first)
+            .zip(points(second))
+            .take_while(|(first, second)| first.at == second.at)
+            .map(|(first, second)| {
+                let ratio = first.price.as_f64() / second.price.as_f64();
+                Point { at: first.at, price: Price::nearest(ratio, Price::from_micros(1)) }
+            })
+            .collect();
+        ratios.reverse();
+        ratios
     }
 
     /// The prices of one symbol, oldest first.

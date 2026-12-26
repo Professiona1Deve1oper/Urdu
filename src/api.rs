@@ -23,8 +23,8 @@ use crate::{
     desk::{Desk, Stopped},
     domain::{
         AccountId, Alert, Amendment, Auction, Book, Date, Direction, Engine, Error, Event, Exit,
-        Instrument, Limits, Money, Order, OrderId, OrderRequest, Period, Price, Pricing, Qty,
-        Quote, Rates, Recorded, Repo, RepoId, Side, Status, TimeInForce,
+        Instrument, Limits, Money, Order, OrderId, OrderRequest, Pair, PairRequest, Period, Price,
+        Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId, Side, Status, TimeInForce,
     },
     export,
     market::{
@@ -78,6 +78,9 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/payoff", get(held_payoff))
         .route("/api/alerts", post(set_alert))
         .route("/api/alerts/{id}/remove", post(remove_alert))
+        .route("/api/pairs", get(pairs).post(place_pair))
+        .route("/api/pairs/{id}/cancel", post(cancel_pair))
+        .route("/api/pairs/chart", get(pair_chart))
         .route("/api/strategies", post(place_strategy))
         .route("/api/blocks", post(place_block))
         .route("/api/strategies/preview", post(preview_strategy))
@@ -896,7 +899,7 @@ struct Underlying {
     underlying: String,
 }
 
-fn pairs(legs: Vec<Leg>) -> Vec<(String, i64)> {
+fn parts(legs: Vec<Leg>) -> Vec<(String, i64)> {
     legs.into_iter().map(|leg| (leg.symbol, leg.qty)).collect()
 }
 
@@ -904,7 +907,7 @@ async fn preview_strategy(
     State(desk): State<Desk>,
     body: Body<Preview>,
 ) -> ApiResult<Json<Payoff>> {
-    let legs = pairs(body?.0.legs);
+    let legs = parts(body?.0.legs);
     if legs.len() > 10 {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "choose at most 10 parts"));
     }
@@ -925,7 +928,7 @@ async fn place_strategy(
     body: Body<PlaceStrategy>,
 ) -> ApiResult<Response> {
     let Json(PlaceStrategy { account, client_order_id, legs }) = body?;
-    let legs = pairs(legs);
+    let legs = parts(legs);
     let orders = desk
         .call(move |engine| {
             let ids = engine.place_together(account, &client_order_id, &legs)?;
@@ -933,6 +936,128 @@ async fn place_strategy(
         })
         .await??;
     Ok((StatusCode::CREATED, Json(orders)).into_response())
+}
+
+// ---- Pairs ----
+
+async fn place_pair(State(desk): State<Desk>, body: Body<PairRequest>) -> ApiResult<Response> {
+    let Json(request) = body?;
+    let pair = desk
+        .call(move |engine| {
+            let id = engine.place_pair(request)?;
+            PairView::find(engine, id)
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(pair)).into_response())
+}
+
+async fn cancel_pair(State(desk): State<Desk>, id: Id) -> ApiResult<Response> {
+    let Path(id) = id?;
+    let pair = desk
+        .call(move |engine| {
+            engine.cancel_pair(id)?;
+            PairView::find(engine, id)
+        })
+        .await??;
+    Ok(Json(pair).into_response())
+}
+
+#[derive(Serialize)]
+struct PairView {
+    #[serde(flatten)]
+    pair: Pair,
+    /// What it takes to undo a pair that traded, which is more after a split.
+    undo: Option<[Qty; 2]>,
+}
+
+impl PairView {
+    fn new(engine: &Engine, pair: &Pair) -> Self {
+        let request = &pair.request;
+        let now = |symbol, qty, event| qty * Qty::from(engine.split_since(symbol, event));
+        let undo = pair.traded_in.map(|event| {
+            [
+                now(&request.first, request.first_qty, event),
+                now(&request.second, request.second_qty, event),
+            ]
+        });
+        PairView { pair: pair.clone(), undo }
+    }
+
+    fn find(engine: &Engine, id: u64) -> Result<Self, Error> {
+        engine.pair(id).map(|pair| PairView::new(engine, pair)).ok_or(Error::NotFound("pair"))
+    }
+}
+
+/// The latest pairs, newest first.
+async fn pairs(
+    State(desk): State<Desk>,
+    filter: Result<Query<AccountFilter>, QueryRejection>,
+) -> ApiResult<Json<Vec<PairView>>> {
+    let Query(AccountFilter { account }) = filter?;
+    let list = desk
+        .call(move |engine| {
+            engine.account(account)?;
+            let latest = engine.pairs(account).rev().take(200);
+            Ok::<_, Error>(latest.map(|pair| PairView::new(engine, pair)).collect::<Vec<_>>())
+        })
+        .await??;
+    Ok(Json(list))
+}
+
+#[derive(Deserialize)]
+struct PairFilter {
+    account: AccountId,
+    first: String,
+    second: String,
+}
+
+#[derive(Serialize)]
+struct PairChart {
+    first: String,
+    second: String,
+    /// The price of a point is the ratio of the two prices.
+    points: Vec<Point>,
+    trades: Vec<PairTrade>,
+}
+
+#[derive(Serialize)]
+struct PairTrade {
+    pair: u64,
+    at: u64,
+    side: Side,
+    ratio: Price,
+}
+
+async fn pair_chart(
+    State(App { desk, history, .. }): State<App>,
+    filter: Result<Query<PairFilter>, QueryRejection>,
+) -> ApiResult<Json<PairChart>> {
+    let Query(PairFilter { account, first, second }) = filter?;
+    let view = desk
+        .call(move |engine| {
+            engine.account(account)?;
+            if !engine.is_listed(&first) || !engine.is_listed(&second) {
+                return Err(Error::NotFound("symbol"));
+            }
+            let points = history.lock().expect("the history never panics").ratios(&first, &second);
+            let since = points.first().map_or(u64::MAX, |point| point.at);
+            let trade = |pair: &Pair| {
+                let (traded_in, ratio) = (pair.traded_in?, pair.ratio?);
+                let request = &pair.request;
+                if (&request.first, &request.second) != (&first, &second) || pair.updated_at < since
+                {
+                    return None;
+                }
+                // In today's shares, like the line around it.
+                let split = |symbol| i64::from(engine.split_since(symbol, traded_in));
+                let ratio = Price::from_micros(ratio.micros() * split(&second) / split(&first));
+                Some(PairTrade { pair: pair.id, at: pair.updated_at, side: request.side, ratio })
+            };
+            let trades = engine.pairs(account).filter_map(trade).collect();
+            Ok(PairChart { first, second, points, trades })
+        })
+        .await??;
+    Ok(Json(view))
 }
 
 // ---- Repos ----
