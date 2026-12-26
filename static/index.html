@@ -359,6 +359,20 @@
         <p class="note-line" id="scenario-result" role="status"></p>
       </div>
       <div id="activity" role="tabpanel"></div>
+      <div id="past" role="tabpanel">
+        <div class="chain">
+          <button id="past-back" type="button">Back</button>
+          <input id="past-step" type="range" min="1" value="1" step="1" aria-label="Which moment" style="flex:1;min-width:120px">
+          <button id="past-forward" type="button">Forward</button>
+        </div>
+        <p class="note-line" id="past-event" role="status"></p>
+        <div id="past-totals"></div>
+        <div class="split">
+          <div><h3>What it held</h3><div class="scroll" id="past-positions"></div></div>
+          <div><h3>Open orders</h3><div class="scroll" id="past-orders"></div></div>
+        </div>
+        <p class="note-line quiet">Worked out again from the saved events. Prices are not saved, so positions show what they cost and not what they were worth.</p>
+      </div>
       <div id="performance" role="tabpanel">
         <div id="performance-totals"></div>
         <div class="pad"><div id="equity"></div></div>

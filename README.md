@@ -173,6 +173,11 @@ sold to pay the debt.
 A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
 an option covered by a bought one with the same expiry needs only what the pair can lose.
 
+**Looking back.** The **Look back** tab shows the account right after any of its events: its cash, what it
+held and which orders were open. Go through them with **Back** and **Forward** to see what each one changed.
+None of this was saved. It is worked out again from the events, in the same way as at every start. Prices are not
+saved, so positions show what they cost.
+
 **Rebalancing.** On the **Rebalance** tab you say how many percent of the account's value should be in each
 stock, and see what that takes. Press **Rebalance** to place the orders. Sales go first, because they
 bring in the money for the rest, and changes worth less than 0.1% of the account are skipped. The orders
@@ -244,6 +249,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `POST /api/accounts/{id}/rules` | What it may not trade, and the most it can put into one share or bond: `{"banned": ["NOVA"], "max_share_pct": 20}` |
 | `GET /api/accounts/{id}/activity` | Settlements, interest, coupons, dividends, repos and margin calls, newest first |
 | `GET /api/accounts/{id}/performance` | The value at the end of each day, with the best and worst days |
+| `GET /api/accounts/{id}/past?step=5` | The account right after its fifth event. Without `step`, after the latest |
 | `GET /api/accounts/{id}/trades.csv`, `.../days.csv` | All trades or days as a file for a spreadsheet |
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
@@ -338,7 +344,7 @@ the settings to connect with:
   `src/domain/pair.rs` trades one stock against another, `src/domain/rebalance.rs` divides the money, and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
-  options earn, `src/performance.rs` looks back at each day, and `src/export.rs` writes the files for
+  options earn, `src/performance.rs` looks back at each day, `src/past.rs` at each event, and `src/export.rs` writes the files for
   spreadsheets. `src/api.rs` is the HTTP interface, and the trading screen is in `static`.
 
 ## Tests

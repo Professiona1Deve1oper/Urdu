@@ -228,6 +228,51 @@ async fn account_rules_survive_a_restart_and_cover_options() {
     assert!(order["reason"].as_str().unwrap().contains("may not trade NOVA"), "{order}");
 }
 
+/// Notes what the account has after each action, and later looks back at every one of them.
+#[tokio::test]
+async fn the_past_is_exactly_as_it_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let app = start_new(&path).await;
+    let mut seen = Vec::new();
+    for n in 0..12 {
+        let symbol = ["NOVA", "ATLS"][n % 2];
+        let order = json!({
+            "account": 1, "client_order_id": format!("o{n}"), "symbol": symbol,
+            "side": if n % 5 == 4 { "sell" } else { "buy" }, "type": "market", "qty": 3 + n
+        });
+        send(&app, "POST", "/api/orders", order).await;
+        if n % 4 == 3 {
+            send(&app, "POST", "/api/day/end", json!({})).await;
+        }
+        let past = get(&app, "/api/accounts/1/past").await;
+        assert_eq!(past["step"], past["steps"]);
+        seen.push((past["step"].clone(), past, get(&app, "/api/accounts/1").await));
+    }
+    drop(app);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let app = start(&path);
+    for (step, then, account) in seen {
+        let mut past = get(&app, &format!("/api/accounts/1/past?step={step}")).await;
+        assert_eq!((&past["cash"], &past["fees"]), (&account["cash"], &account["fees"]));
+        for position in past["positions"].as_array().unwrap() {
+            let mut held = account["positions"].as_array().unwrap().iter();
+            let held = held.find(|held| held["symbol"] == position["symbol"]).unwrap();
+            assert_eq!(position["qty"], held["qty"]);
+            assert_eq!(position["avg_cost"], held["avg_cost"]);
+        }
+        past["steps"] = then["steps"].clone();
+        assert_eq!(past, then, "it looks the same as when it was the present");
+    }
+    let first = get(&app, "/api/accounts/1/past?step=1").await;
+    assert_eq!((&first["cash_before"], &first["cash"]), (&json!("0.00"), &json!("100000.00")));
+    for wrong in ["/api/accounts/1/past?step=0", "/api/accounts/1/past?step=9999"] {
+        let (status, _) = send(&app, "GET", wrong, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}
+
 #[tokio::test]
 async fn an_account_is_rebalanced_over_http() {
     let folder = tempfile::tempdir().unwrap();

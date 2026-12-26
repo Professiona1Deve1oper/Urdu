@@ -158,12 +158,15 @@ week** while you skip a few days with a large position.
 sqlite3 data/urdu.db "SELECT body FROM events ORDER BY seq DESC LIMIT 5"
 ```
 
+3. Start it again and open the **Look back** tab. Press **Back** a few times, and watch the cash and the
+   positions go back in time.
+
 **Look for:** balances are not stored anywhere. Only events are, such as "order 12 filled 10 at
 84.21", and the balances are worked out from them again. This is called *event sourcing*. It means you
 can always explain how an account got to where it is.
 
 **Read:** `Event` in `src/domain/event.rs`, `apply` in `src/domain/engine.rs`, and all of
-`src/desk.rs`, which is short. One thread handles all orders, so two of them can never spend the same
+`src/desk.rs`, which is short. `src/past.rs` is what makes looking back work: a second engine that stops early. One thread handles all orders, so two of them can never spend the same
 money, and nobody gets an answer before the events are on disk.
 
 **Follow one feature:** price alerts are the smallest one that goes through every layer, so they are a

@@ -1128,10 +1128,50 @@ $('rebalance-form').onsubmit = async (event) => {
   await refresh();
 };
 
-const PANELS = [['positions', 'Positions'], ['orders', 'Orders'], ['rebalance', 'Rebalance'], ['repos', 'Repo desk'], ['risk', 'Risk'], ['performance', 'Performance'], ['activity', 'Activity']];
+// ---- Looking back ----
+
+// Moving the slider quickly asks only for where it stops.
+let pastTimer;
+let pastOf;
+async function lookBack(step) {
+  const wanted = pastOf = account;
+  let past;
+  try {
+    past = await api('GET', `/accounts/${wanted}/past${step ? `?step=${step}` : ''}`);
+  } catch (error) {
+    $('past-event').textContent = error.message;
+    return;
+  }
+  const slider = $('past-step');
+  if (wanted !== account || (step && step !== Number(slider.value))) return;
+  slider.max = past.steps;
+  slider.value = past.step;
+  $('past-back').disabled = past.step === 1;
+  $('past-forward').disabled = past.step === past.steps;
+  const { event, at } = past.last;
+  const about = event.order ? `Order #${event.order}: ` : '';
+  slider.ariaValueText = `${past.step} of ${past.steps}`;
+  $('past-event').textContent = `${past.step} of ${past.steps}, ${day(past.date)} at ${clock(at)}. ${about}${describe(past.last)}.`;
+  const change = Number(past.cash) - Number(past.cash_before);
+  show('past-totals', el('dl', 'totals-row',
+    total('Cash', amount(past.cash)),
+    total('Cash changed by', change ? signed(change.toFixed(2)) : 'Nothing', trend(change.toFixed(2))),
+    total('Realized profit', signed(past.realized), trend(past.realized)), total('Fees paid', amount(past.fees))));
+  table('past-positions', ['Symbol', '#Quantity', '#Average price', '#Cost'], past.positions.map((p) => el('tr', '',
+    cell(p.symbol), cell(shares(p.qty), 'n'), cell(p.avg_cost ?? '–', 'n'), cell(amount(p.cost), 'n'))), 'Nothing yet.');
+  table('past-orders', ['Order', 'Side', 'Symbol', '#Filled'], past.orders.map((o) => el('tr', '',
+    cell('#' + o.id), cell(o.side === 'buy' ? 'Buy' : 'Sell', o.side), cell(o.symbol), cell(`${shares(o.filled)} of ${shares(o.qty)}`, 'n'))), 'None.');
+}
+const goTo = (step) => { $('past-step').value = step; clearTimeout(pastTimer); lookBack(Number($('past-step').value)); };
+$('past-back').onclick = () => goTo(Number($('past-step').value) - 1);
+$('past-forward').onclick = () => goTo(Number($('past-step').value) + 1);
+$('past-step').oninput = () => { clearTimeout(pastTimer); pastTimer = setTimeout(() => lookBack(Number($('past-step').value)), 120); };
+
+const PANELS = [['positions', 'Positions'], ['orders', 'Orders'], ['rebalance', 'Rebalance'], ['repos', 'Repo desk'], ['risk', 'Risk'], ['performance', 'Performance'], ['activity', 'Activity'], ['past', 'Look back']];
 function showPanel(id) {
   for (const [name] of PANELS) $(name).hidden = name !== id;
   $('filter').hidden = id !== 'orders';
+  if (id === 'past') lookBack();
   refresh();
 }
 tabs('products', [...PRODUCTS, ['strategy', 'Strategies'], ['pair', 'Pairs']], showProducts);
@@ -1155,6 +1195,7 @@ async function refresh() {
     showAlerts(summary.alerts);
     showOrders(orders);
     if (extra) extra[1](details);
+    if (panel === 'past' && pastOf !== account) lookBack();
     if (panel === 'rebalance') await showRebalance();
     if (panel === 'repos' && !$('repo-hint').textContent) showRepoHint();
     const symbol = ticket.symbol.value;

@@ -30,6 +30,7 @@ use crate::{
     market::{
         self, BondFigures, Dividend, Point, SharedHistory, Shock, Split, SwapFigures, Theory, View,
     },
+    past::{self, Replays},
     performance::{self, Performance},
     pricing::Greeks,
     scenario::{Portfolio, RiskReport},
@@ -46,6 +47,7 @@ struct App {
     desk: Desk,
     bot: SharedBot,
     history: SharedHistory,
+    replays: Replays,
 }
 
 pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
@@ -72,6 +74,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/activity", get(activity))
         .route("/api/accounts/{id}/risk", get(risk))
         .route("/api/accounts/{id}/performance", get(performance))
+        .route("/api/accounts/{id}/past", get(look_back))
         .route("/api/accounts/{id}/trades.csv", get(trades_file))
         .route("/api/accounts/{id}/days.csv", get(days_file))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
@@ -91,7 +94,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/orders/{id}", get(order).patch(amend))
         .route("/api/orders/{id}/cancel", post(cancel))
         .layer(middleware::from_fn(same_origin))
-        .with_state(App { desk, bot, history })
+        .with_state(App { desk, bot, history, replays: Replays::default() })
 }
 
 fn script(source: &'static str) -> impl IntoResponse {
@@ -155,6 +158,18 @@ impl From<Error> for ApiError {
 impl From<Stopped> for ApiError {
     fn from(error: Stopped) -> Self {
         ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+    }
+}
+
+impl From<past::Error> for ApiError {
+    fn from(error: past::Error) -> Self {
+        match error {
+            past::Error::Stopped(error) => error.into(),
+            past::Error::Domain(error) => error.into(),
+            past::Error::Unreadable(_) => {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            }
+        }
     }
 }
 
@@ -938,6 +953,75 @@ async fn place_strategy(
         })
         .await??;
     Ok((StatusCode::CREATED, Json(orders)).into_response())
+}
+
+// ---- Looking back ----
+
+#[derive(Deserialize)]
+struct Step {
+    step: Option<usize>,
+}
+
+/// An account right after one of its events.
+#[derive(Serialize)]
+struct PastView {
+    step: usize,
+    steps: usize,
+    date: Date,
+    /// What happened, and what the cash was before that.
+    last: Recorded,
+    cash_before: Money,
+    cash: Money,
+    deposited: Money,
+    realized: Money,
+    fees: Money,
+    positions: Vec<PastPosition>,
+    /// The orders that were open.
+    orders: Vec<OrderView>,
+}
+
+#[derive(Serialize)]
+struct PastPosition {
+    symbol: String,
+    qty: i64,
+    avg_cost: Option<Price>,
+    cost: Money,
+}
+
+async fn look_back(
+    State(App { desk, replays, .. }): State<App>,
+    id: Id,
+    filter: Result<Query<Step>, QueryRejection>,
+) -> ApiResult<Json<PastView>> {
+    let (Path(id), Query(Step { step })) = (id?, filter?);
+    let past::Moment { step, steps, last, cash_before, engine } =
+        replays.moment(&desk, id, step).await?;
+    let account = engine.account(id)?;
+    let held = account.positions.iter().filter(|(_, position)| position.qty != 0);
+    Ok(Json(PastView {
+        step,
+        steps,
+        date: engine.date(),
+        last,
+        cash_before,
+        cash: account.cash,
+        deposited: account.deposited,
+        realized: account.positions.values().map(|position| position.realized).sum(),
+        fees: account.fees,
+        positions: held
+            .map(|(symbol, position)| PastPosition {
+                symbol: symbol.clone(),
+                qty: position.qty,
+                avg_cost: average(&engine, symbol, position.cost, position.qty),
+                cost: position.cost,
+            })
+            .collect(),
+        orders: engine
+            .orders(id)
+            .filter(|order| order.status.is_open())
+            .map(|order| OrderView::new(&engine, order))
+            .collect(),
+    }))
 }
 
 // ---- Rebalancing ----

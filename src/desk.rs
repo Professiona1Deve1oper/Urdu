@@ -20,7 +20,7 @@ const QUEUE: usize = 1_024;
 const MAX_BATCH: usize = 256;
 
 type Reply = Box<dyn FnOnce() + Send>;
-type Job = Box<dyn FnOnce(&mut Engine) -> Reply + Send>;
+type Job = Box<dyn FnOnce(&mut Engine, &Journal) -> Reply + Send>;
 
 #[derive(Clone)]
 pub struct Desk {
@@ -68,9 +68,25 @@ impl Desk {
         &self,
         work: impl FnOnce(&mut Engine) -> T + Send + 'static,
     ) -> Result<T, Stopped> {
+        self.run(|engine, _| work(engine)).await
+    }
+
+    /// Reads events that were saved before this request, as they are in the journal.
+    pub async fn saved_events(
+        &self,
+        after: u64,
+        most: usize,
+    ) -> Result<rusqlite::Result<Vec<String>>, Stopped> {
+        self.run(move |_, journal| journal.events_after(after, most)).await
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Engine, &Journal) -> T + Send + 'static,
+    ) -> Result<T, Stopped> {
         let (sender, receiver) = oneshot::channel();
-        let job: Job = Box::new(move |engine| {
-            let answer = work(engine);
+        let job: Job = Box::new(move |engine, journal| {
+            let answer = work(engine, journal);
             Box::new(move || {
                 // The caller may have gone away, but the work is done and saved either way.
                 let _ = sender.send(answer);
@@ -90,10 +106,10 @@ fn run(
     let mut saved_quotes: Vec<Quote> = engine.quotes().cloned().collect();
     while let Some(first) = inbox.blocking_recv() {
         engine.set_time(now());
-        let mut replies = vec![first(&mut engine)];
+        let mut replies = vec![first(&mut engine, &journal)];
         while replies.len() < MAX_BATCH {
             let Ok(job) = inbox.try_recv() else { break };
-            replies.push(job(&mut engine));
+            replies.push(job(&mut engine, &journal));
         }
 
         let events = engine.take_unsaved();

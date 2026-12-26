@@ -34,6 +34,15 @@ impl Journal {
         self.read("SELECT body FROM events ORDER BY seq")
     }
 
+    /// The next events after a number, as they were saved. Making sense of them takes longer than
+    /// reading them, so that is left to the caller.
+    pub fn events_after(&self, seq: u64, most: usize) -> Result<Vec<String>> {
+        let mut statement = self
+            .db
+            .prepare_cached("SELECT body FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2")?;
+        statement.query_map(params![seq as i64, most as i64], |row| row.get(0))?.collect()
+    }
+
     pub fn quotes(&self) -> Result<Vec<Quote>> {
         self.read("SELECT body FROM quotes ORDER BY symbol")
     }

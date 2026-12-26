@@ -105,6 +105,11 @@ impl Engine {
         engine
     }
 
+    /// Goes on with the next event of a journal.
+    pub fn replay_next(&mut self, recorded: &Recorded) {
+        self.apply(recorded);
+    }
+
     /// Sets the time that new events are recorded with.
     pub fn set_time(&mut self, now: u64) {
         self.now = now;
@@ -604,6 +609,15 @@ impl Engine {
     pub fn order_events(&self, account: AccountId, after: u64) -> &[(u64, OrderId)] {
         let events = self.order_events.get(&account).map_or(&[][..], Vec::as_slice);
         &events[events.partition_point(|(seq, _)| *seq <= after)..]
+    }
+
+    /// The numbers of all events about an account and its orders, oldest first.
+    pub fn events_of(&self, account: AccountId) -> Vec<u64> {
+        let orders = self.order_events(account, 0).iter().map(|(seq, _)| *seq);
+        let mut events: Vec<u64> =
+            orders.chain(self.activity(account).iter().map(|event| event.seq)).collect();
+        events.sort_unstable();
+        events
     }
 
     /// The number of the latest event.

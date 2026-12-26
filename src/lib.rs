@@ -6,6 +6,7 @@
 //! * [`pricing`] holds the models for options, bonds and the yield curve.
 //! * [`market`] is the simulated market, and [`scenario`] asks what would happen if it moved.
 //! * [`performance`] looks back at how an account has done.
+//! * [`past`] replays the events to show an account as it was at any moment.
 //! * [`strategy`] shows what options and shares earn together.
 //! * [`export`] writes files for spreadsheets.
 //! * [`bot`] is an optional trading bot with an account of its own.
@@ -20,6 +21,7 @@ pub mod export;
 pub mod fix;
 pub mod journal;
 pub mod market;
+pub mod past;
 pub mod performance;
 pub mod pricing;
 pub mod scenario;
