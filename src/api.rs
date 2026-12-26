@@ -2,7 +2,7 @@
 //!
 //! There are no logins. The server is meant to be reached from the same computer only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     Json, Router,
@@ -22,9 +22,9 @@ use crate::{
     bot::{Bot, SharedBot},
     desk::{Desk, Stopped},
     domain::{
-        AccountId, Alert, Amendment, Auction, Book, Date, Direction, Engine, Error, Event, Exit,
-        Instrument, Limits, Money, Order, OrderId, OrderRequest, Pair, PairRequest, Period, Price,
-        Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId, Side, Status, TimeInForce,
+        AccountId, Alert, Amendment, Auction, Book, Change, Date, Direction, Engine, Error, Event,
+        Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest, Pair, PairRequest, Period,
+        Price, Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId, Side, Status, TimeInForce,
     },
     export,
     market::{
@@ -76,6 +76,8 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/days.csv", get(days_file))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
         .route("/api/accounts/{id}/payoff", get(held_payoff))
+        .route("/api/accounts/{id}/rebalance", post(rebalance))
+        .route("/api/accounts/{id}/rebalance/preview", post(plan_rebalance))
         .route("/api/alerts", post(set_alert))
         .route("/api/alerts/{id}/remove", post(remove_alert))
         .route("/api/pairs", get(pairs).post(place_pair))
@@ -932,6 +934,42 @@ async fn place_strategy(
     let orders = desk
         .call(move |engine| {
             let ids = engine.place_together(account, &client_order_id, &legs)?;
+            ids.into_iter().map(|id| OrderView::find(engine, id)).collect::<Result<Vec<_>, _>>()
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(orders)).into_response())
+}
+
+// ---- Rebalancing ----
+
+/// How many percent of the account's value to have in each stock.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Targets {
+    targets: BTreeMap<String, u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rebalance {
+    client_order_id: String,
+    targets: BTreeMap<String, u32>,
+}
+
+async fn plan_rebalance(
+    State(desk): State<Desk>,
+    id: Id,
+    body: Body<Targets>,
+) -> ApiResult<Json<Vec<Change>>> {
+    let (Path(id), Json(Targets { targets })) = (id?, body?);
+    Ok(Json(desk.call(move |engine| engine.plan_rebalance(id, &targets)).await??))
+}
+
+async fn rebalance(State(desk): State<Desk>, id: Id, body: Body<Rebalance>) -> ApiResult<Response> {
+    let (Path(id), Json(Rebalance { client_order_id, targets })) = (id?, body?);
+    let orders = desk
+        .call(move |engine| {
+            let ids = engine.rebalance(id, &client_order_id, &targets)?;
             ids.into_iter().map(|id| OrderView::find(engine, id)).collect::<Result<Vec<_>, _>>()
         })
         .await??;

@@ -229,6 +229,24 @@ async fn account_rules_survive_a_restart_and_cover_options() {
 }
 
 #[tokio::test]
+async fn an_account_is_rebalanced_over_http() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let targets = json!({ "NOVA": 10, "ATLS": 5 });
+    let path = "/api/accounts/1/rebalance";
+    let body = json!({ "targets": targets });
+    let (_, plan) = send(&app, "POST", &format!("{path}/preview"), body).await;
+    assert_eq!((&plan[0]["symbol"], &plan[1]["target_pct"]), (&json!("ATLS"), &json!(10)));
+    let body = json!({ "client_order_id": "r", "targets": targets });
+    let (status, orders) = send(&app, "POST", path, body).await;
+    assert_eq!((status, orders.as_array().unwrap().len()), (StatusCode::CREATED, 2));
+    assert_eq!(orders[0]["qty"], plan[0]["change"]);
+    let body = json!({ "client_order_id": "r", "targets": { "NOVA": -1 } });
+    let (status, _) = send(&app, "POST", path, body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn a_pair_trades_over_http_or_waits_through_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("urdu.db");

@@ -1062,7 +1062,73 @@ function showPerformance({ days, best, worst, total_return, largest_fall, volati
   'No days have ended yet. Press End day to finish the first one.');
 }
 
-const PANELS = [['positions', 'Positions'], ['orders', 'Orders'], ['repos', 'Repo desk'], ['risk', 'Risk'], ['performance', 'Performance'], ['activity', 'Activity']];
+// ---- Rebalancing ----
+
+let rebalanceId = crypto.randomUUID();
+const targetInputs = () => [...$('targets').querySelectorAll('input')];
+const targets = () => Object.fromEntries(targetInputs().filter((input) => input.value !== '').map((input) => [input.name, Number(input.value)]));
+
+async function showRebalance() {
+  const stocks = market.instruments.filter((i) => kindOf(i) === 'stock');
+  // The fields are made once, because drawing them again would interrupt someone who is typing.
+  if (targetInputs().length !== stocks.length) {
+    $('targets').replaceChildren(el('table', '', el('thead', '', el('tr', '', el('th', '', 'Symbol'), el('th', 'n', 'Now'), el('th', 'n', 'Wanted'), el('th', 'n', 'What to do'))),
+      el('tbody', '', ...stocks.map((i) => {
+        const input = Object.assign(el('input'), { type: 'number', name: i.symbol, min: 0, max: 100, step: 1, ariaLabel: `Percent of ${i.symbol}` });
+        input.style.width = '80px';
+        input.setAttribute('form', 'rebalance-form');
+        const row = el('tr', '', cell(i.symbol), cell('', 'n'), cell(input, 'n'), cell('', 'n'));
+        row.dataset.symbol = i.symbol;
+        row.children[0].title = i.name;
+        return row;
+      }))));
+  }
+  const wanted = targets();
+  const id = account;
+  // Asking about every stock also tells how much of each there is now.
+  const all = await api('POST', `/accounts/${id}/rebalance/preview`, { targets: Object.fromEntries(stocks.map((i) => [i.symbol, 0])) });
+  let plan = [];
+  const sum = Object.values(wanted).reduce((a, b) => a + b, 0);
+  let problem = sum > 100 ? `${sum}% is more than there is.` : '';
+  try {
+    if (Object.keys(wanted).length && !problem) plan = await api('POST', `/accounts/${id}/rebalance/preview`, { targets: wanted });
+  } catch (error) {
+    problem = error.message;
+  }
+  if (id !== account) return;
+  for (const row of $('targets').querySelectorAll('tbody tr')) {
+    const { symbol } = row.dataset;
+    const { change, value } = plan.find((c) => c.symbol === symbol) ?? {};
+    row.children[1].textContent = all.find((c) => c.symbol === symbol).now_pct.toFixed(1) + '%';
+    row.children[3].textContent = change ? `${change > 0 ? 'Buy' : 'Sell'} ${shares(Math.abs(change))} for about ${estimate(Math.abs(value))}` : change === 0 ? 'Nothing' : '–';
+    row.children[3].className = `n ${change > 0 ? 'buy' : change < 0 ? 'sell' : 'quiet'}`;
+  }
+  $('rebalance-rest').textContent = problem || (sum ? `${sum}% in these stocks.` : '');
+}
+$('targets').oninput = () => { $('rebalance-message').textContent = ''; showRebalance().catch(console.error); };
+$('equal-parts').onclick = () => {
+  const inputs = targetInputs();
+  for (const input of inputs) input.value = Math.floor(100 / inputs.length);
+  $('targets').oninput();
+};
+$('rebalance-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const message = $('rebalance-message');
+  try {
+    const orders = await api('POST', `/accounts/${account}/rebalance`, { client_order_id: rebalanceId, targets: targets() });
+    const refused = orders.filter((o) => o.status === 'rejected');
+    message.className = refused.length ? 'down' : '';
+    message.textContent = refused.length ? `${refused[0].symbol}: ${refused[0].reason}` : `Placed ${orders.length === 1 ? 'one order' : `${orders.length} orders`}. They trade as shares come on offer, until the day ends.`;
+    rebalanceId = crypto.randomUUID();
+  } catch (error) {
+    message.className = 'down';
+    message.textContent = error.message;
+    if (!(error instanceof TypeError)) rebalanceId = crypto.randomUUID();
+  }
+  await refresh();
+};
+
+const PANELS = [['positions', 'Positions'], ['orders', 'Orders'], ['rebalance', 'Rebalance'], ['repos', 'Repo desk'], ['risk', 'Risk'], ['performance', 'Performance'], ['activity', 'Activity']];
 function showPanel(id) {
   for (const [name] of PANELS) $(name).hidden = name !== id;
   $('filter').hidden = id !== 'orders';
@@ -1089,6 +1155,7 @@ async function refresh() {
     showAlerts(summary.alerts);
     showOrders(orders);
     if (extra) extra[1](details);
+    if (panel === 'rebalance') await showRebalance();
     if (panel === 'repos' && !$('repo-hint').textContent) showRepoHint();
     const symbol = ticket.symbol.value;
     const about = `?account=${wanted}&symbol=${symbol}`;

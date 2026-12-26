@@ -325,6 +325,16 @@
         <p class="note-line quiet" id="repo-hint"></p>
         <div class="scroll" id="repo-list"></div>
       </div>
+      <div id="rebalance" role="tabpanel">
+        <p class="note-line quiet">How much of the account's value should be in each stock? Leave a field empty to keep a stock as it is.</p>
+        <div class="scroll" id="targets"></div>
+        <form id="rebalance-form" class="chain">
+          <button type="button" id="equal-parts">Equal parts</button>
+          <button>Rebalance</button>
+          <span id="rebalance-rest" class="quiet"></span>
+          <span id="rebalance-message" role="status"></span>
+        </form>
+      </div>
       <div id="risk" role="tabpanel">
         <h3>How bad could tomorrow be?</h3>
         <div id="tomorrow"></div>

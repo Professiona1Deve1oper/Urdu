@@ -173,6 +173,13 @@ sold to pay the debt.
 A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
 an option covered by a bought one with the same expiry needs only what the pair can lose.
 
+**Rebalancing.** On the **Rebalance** tab you say how many percent of the account's value should be in each
+stock, and see what that takes. Press **Rebalance** to place the orders. Sales go first, because they
+bring in the money for the rest, and changes worth less than 0.1% of the account are skipped. The orders
+have a limit 0.5% past the market price and trade as shares come on offer, until the day ends. If the money
+is not there yet, it buys as much as it can. Press again later for the rest. It refuses while you have
+other open orders in those stocks, so that nothing is bought twice.
+
 **Pairs.** The pairs tab buys one stock and sells another as a single trade. You earn if the first does
 better than the second, even if both fall. The quantity of the second follows from the first, so that both
 sides are worth the same, unless you type your own. Trade at once, or wait for a *ratio*, which is the
@@ -241,6 +248,8 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
 | `POST /api/blocks` | One order for several accounts: like an order, but with `"shares": [{"account": 1, "qty": 100}, ...]` |
+| `POST /api/accounts/{id}/rebalance` | Bring stocks to a part of the account's value, in whole percent: `{"client_order_id": "r1", "targets": {"NOVA": 20, "ATLS": 0}}`. Stocks you leave out stay as they are |
+| `POST /api/accounts/{id}/rebalance/preview` | What that would buy and sell, for a list of `targets` |
 | `POST /api/pairs` | Buy one stock and sell another: `{"account": 1, "client_order_id": "p1", "side": "buy", "first": "NOVA", "first_qty": 100, "second": "ATLS", "second_qty": 222, "limit": "2.21"}`. Without `limit` it trades at once or not at all |
 | `GET /api/pairs?account=1`, `POST /api/pairs/{id}/cancel` | List the latest pairs, or cancel a waiting one |
 | `POST /api/strategies` | Trade several parts together: `{"account": 1, "client_order_id": "s1", "legs": [{"symbol": "NOVA", "qty": 100}, ...]}`, with negative quantities to sell |
@@ -326,7 +335,7 @@ the settings to connect with:
   so none can get lost.
 - `src/domain/book.rs` finds whom an order trades with, `src/domain/auction.rs` finds the closing price,
   `src/domain/split.rs` splits stocks, `src/domain/alert.rs` watches prices,
-  `src/domain/pair.rs` trades one stock against another, and `src/domain/block.rs` shares orders fairly.
+  `src/domain/pair.rs` trades one stock against another, `src/domain/rebalance.rs` divides the money, and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
   options earn, `src/performance.rs` looks back at each day, and `src/export.rs` writes the files for

@@ -383,6 +383,55 @@ fn the_market_goes_on_as_if_nothing_happened() {
     assert_eq!(market::next_split("NOVA", desk.engine.date()).map(|split| split.into), None);
 }
 
+// ---- Rebalancing ----
+
+fn targets(list: &[(&str, u32)]) -> BTreeMap<String, u32> {
+    list.iter().map(|(symbol, pct)| (symbol.to_string(), *pct)).collect()
+}
+
+#[test]
+fn rebalancing_sells_first_and_buys_with_the_money() {
+    let mut desk = pair_desk();
+    desk.place("NOVA", Buy, 990, Pricing::Market);
+    let wanted = targets(&[("ATLS", 60), ("NOVA", 30)]);
+    let plan = desk.engine.plan_rebalance(1, &wanted).unwrap();
+    // The account is worth 99,901.00: 990 shares are worth 99,000.00 when sold.
+    assert_eq!(desk.summary().equity, money("99901.00"));
+    assert_eq!((plan[0].held, plan[0].change), (0, 1_198));
+    assert_eq!((plan[1].held, plan[1].change), (990, 299 - 990));
+    let ids = desk.engine.rebalance(1, "r", &wanted).unwrap();
+    assert_eq!(desk.engine.rebalance(1, "r", &wanted).unwrap(), ids, "asked again");
+    let sale = desk.engine.order(ids[0]).unwrap();
+    assert_eq!((sale.request.side, sale.status), (Sell, Status::Filled));
+    // Only 1,000 were on offer. The rest is bought when more are.
+    let purchase = desk.engine.order(ids[1]).unwrap();
+    assert_eq!((purchase.qty, purchase.filled), (1_198, 1_000));
+    let again = desk.engine.rebalance(1, "r2", &wanted);
+    assert!(matches!(again, Err(Error::Conflict(_))), "{again:?}");
+    desk.quote("ATLS", "50.03", "50.08");
+    assert_eq!(desk.summary().account.position_qty("ATLS"), 1_198);
+    let again = desk.engine.rebalance(1, "r3", &wanted);
+    assert_eq!(again, Err(Error::Conflict("everything is where it should be already".into())));
+}
+
+#[test]
+fn rebalancing_never_asks_for_more_than_there_is_money_for() {
+    let mut desk = pair_desk();
+    let ids = desk.engine.rebalance(1, "all", &targets(&[("NOVA", 50), ("ATLS", 50)])).unwrap();
+    assert!(ids.iter().all(|id| desk.engine.order(*id).unwrap().status != Status::Rejected));
+    let summary = desk.summary();
+    // The limits are 0.5% past the market, which leaves about that much of the last purchase.
+    assert!(summary.buying_power >= Money::ZERO && summary.buying_power < money("300"));
+    for wrong in [&[("NOVA", 60), ("ATLS", 41)][..], &[("NOVA", 101)], &[("NONE", 1)]] {
+        assert!(desk.engine.plan_rebalance(1, &targets(wrong)).is_err());
+    }
+    // A short position is bought back.
+    let mut desk = pair_desk();
+    desk.place("NOVA", Sell, 100, Pricing::Market);
+    desk.engine.rebalance(1, "none", &targets(&[("NOVA", 0)])).unwrap();
+    assert_eq!(desk.summary().account.position_qty("NOVA"), 0);
+}
+
 // ---- Pairs ----
 
 /// NOVA costs about twice as much as ATLS.
@@ -1192,6 +1241,16 @@ fn the_books_balance_across_all_products() {
     }
 }
 
+fn try_to_rebalance(desk: &mut Desk, listed: &[(Instrument, Quote)], step: u64) {
+    let stocks = listed.iter().filter(|(stock, _)| stock.product == Product::Stock);
+    let wanted = stocks.map(|(stock, _)| (stock.symbol.clone(), fastrand::u32(0..=16))).collect();
+    let open = desk.engine.orders(desk.account).filter(|order| order.status.is_open());
+    for id in open.map(|order| order.id).collect::<Vec<_>>() {
+        let _ = desk.engine.cancel(id);
+    }
+    let _ = desk.engine.rebalance(desk.account, &format!("part{step}"), &wanted);
+}
+
 fn try_a_pair(desk: &mut Desk, listed: &[(Instrument, Quote)], step: u64) {
     let stocks: Vec<&Quote> = listed
         .iter()
@@ -1286,6 +1345,7 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
                     market::tick(&mut desk.engine);
                 }
             }
+            14 if fastrand::u32(0..4) == 0 => try_to_rebalance(&mut desk, &listed, step),
             13..=14 => {
                 for _ in 0..fastrand::u32(1..=5) {
                     market::next_day(&mut desk.engine).unwrap();
