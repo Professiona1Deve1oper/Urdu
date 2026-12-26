@@ -145,7 +145,13 @@ There is one for a week too, because a limit for a day starts again every mornin
 than it allows, every day, adds up to a lot. Set both, for example 1000 and 2500, and watch **Profit this
 week** while you skip a few days with a large position.
 
-**Read:** `tomorrow` in `src/scenario.rs`, and `enforce_loss_limit` in `src/domain/engine.rs`.
+When a day is over, the question turns around: why did I earn or lose this much? Buy 5 NOVA calls, end the
+day, and open the **Performance** tab. **Where the profit came from** shows how much was NOVA moving and how
+much was only time passing. Trading firms go through such a list every evening. If a large part of the profit
+is in a line that nobody expected, something is wrong with the position or with the model.
+
+**Read:** `tomorrow` in `src/scenario.rs`, `enforce_loss_limit` in `src/domain/engine.rs`, and `by_market` in
+`src/explain.rs`, which moves the market one cause at a time.
 
 ## Part 3: The engineering
 

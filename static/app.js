@@ -1037,6 +1037,45 @@ function showActivity(list) {
 
 const percentText = (number) => (number > 0 ? '+' : '') + number.toFixed(2) + '%';
 const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
+const CAUSES = {
+  stock: (p) => [`${p.symbol} moved`, 'The stock, and options and futures that depend on it'],
+  currency: (p) => [`${p.symbol} moved`, 'The exchange rate'],
+  oil: () => ['Oil moved', 'Futures on oil'],
+  rates: () => ['Interest rates moved', 'Bonds and swaps, and a little of every option and future'],
+  time: () => ['Time passed', 'Options lose value every day, and bonds move towards their final price'],
+  trades: () => ['Trades and price gaps', 'What trades of that day gained or lost since, and the gap between bid and ask'],
+  prices: () => ['Prices moved', 'Closing prices were not saved yet on that day, so this cannot be split up'],
+  interest: () => ['Interest', 'On cash, bonds, swaps, repos and borrowed shares'],
+  dividends: () => ['Dividends', 'Received, less those owed on shares sold short'],
+  fees: () => ['Fees', 'For trading'],
+};
+
+async function showProfit(days) {
+  const picker = $('profit-day');
+  const wanted = account;
+  const dates = ['', ...days.map((d) => d.date).reverse()];
+  if (picker.dataset.dates !== dates.join()) {
+    const chosen = dates.includes(picker.value) ? picker.value : '';
+    picker.replaceChildren(...dates.map((date) => new Option(date ? day(date) : 'Today so far', date)));
+    picker.value = chosen;
+    picker.dataset.dates = dates.join();
+  }
+  const date = picker.value;
+  const { total: sum, since, parts } = await api('GET', `/accounts/${wanted}/profit${date ? `?date=${date}` : ''}`);
+  if (wanted !== account || date !== picker.value) return;
+  const most = Math.max(...parts.map((p) => Math.abs(p.amount)));
+  const row = (p) => {
+    const [title, about] = CAUSES[p.cause](p);
+    const fill = el('i', trend(p.amount));
+    fill.style.width = `${(Math.abs(p.amount) / most) * 50}%`;
+    return el('tr', '', cell(title), cell(about, 'quiet name'), cell(el('div', 'bar', fill)), cell(signed(p.amount), 'n ' + trend(p.amount)));
+  };
+  const last = el('tr', '', cell(el('strong', '', 'Together')), cell(''), cell(''), cell(el('strong', '', signed(sum)), 'n ' + trend(sum)));
+  table('profit', ['Cause', 'What it includes', '', '#Profit'], parts.length ? [...parts.map(row), last] : [], 'Nothing has changed yet.');
+  $('profit-note').textContent = `${since ? `Counted from the evening of ${day(since)}.` : 'Counted from when the account was opened.'} The total is exact. How it is divided between causes is an estimate from pricing models.`;
+}
+$('profit-day').onchange = () => refresh();
+
 function showPerformance({ days, best, worst, total_return, largest_fall, volatility }) {
   for (const name of ['trades', 'days']) $(name + '-file').href = `/api/accounts/${account}/${name}.csv`;
   const change = (d) => (d ? `${signed(d.change)} (${percentText(d.percent)})` : '–');
@@ -1057,6 +1096,7 @@ function showPerformance({ days, best, worst, total_return, largest_fall, volati
       yText: (y) => `${(y / 1000).toLocaleString('en-US', { maximumFractionDigits: 1 })}k`,
     });
   }
+  showProfit(days).catch(console.error);
   table('days', ['Day', '#Total value', '#Change', '#Percent'], [...days].reverse().slice(0, 60).map((d) => el('tr', '',
     cell(day(d.date)), cell(amount(d.equity), 'n'), cell(signed(d.change), 'n ' + trend(d.change)), cell(percentText(d.percent), 'n'))),
   'No days have ended yet. Press End day to finish the first one.');

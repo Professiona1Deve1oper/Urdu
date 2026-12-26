@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use thiserror::Error;
 
 use super::{
-    Account, AccountId, Alert, AlertId, Date, Event, Exit, Instrument, Limits, Money, Order,
-    OrderId, OrderRequest, Pair, PairId, PairStatus, Period, Position, Price, Pricing, Product,
-    Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side, Statement, Status, Stop,
+    Account, AccountId, Alert, AlertId, Date, Event, Exit, Instrument, Limits, MarketClose, Money,
+    Order, OrderId, OrderRequest, Pair, PairId, PairStatus, Period, Position, Price, Pricing,
+    Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side, Statement, Status, Stop,
     TimeInForce,
     auction::CrowdOrder,
     book::{Books, How, Offer},
@@ -82,6 +82,10 @@ pub struct Engine {
     history: HashMap<OrderId, Vec<Recorded>>,
     activity: HashMap<AccountId, Vec<Recorded>>,
     statements: HashMap<AccountId, Vec<Statement>>,
+    /// How much an account held of everything, for each of its statements.
+    evenings: HashMap<AccountId, Vec<Vec<(String, i64)>>>,
+    /// The market at the end of each day, with the number of the event.
+    market_closes: BTreeMap<Date, (u64, MarketClose)>,
     /// Includes the references of changes to an order.
     by_client_id: HashMap<(AccountId, String), OrderId>,
     /// For each account: the events about its orders, by number.
@@ -1032,6 +1036,17 @@ impl Engine {
         self.activity.get(&account).map_or(&[], Vec::as_slice)
     }
 
+    /// What an account held on the evening of one of its statements, by position in the list.
+    pub fn held_on_evening(&self, account: AccountId, statement: usize) -> &[(String, i64)] {
+        let evenings = self.evenings.get(&account).and_then(|list| list.get(statement));
+        evenings.map_or(&[], Vec::as_slice)
+    }
+
+    /// The market at the end of a day, and the number of the event that says so.
+    pub fn market_close(&self, date: Date) -> Option<(u64, &MarketClose)> {
+        self.market_closes.get(&date).map(|(event, close)| (*event, close))
+    }
+
     /// One statement for each day that has ended, oldest first.
     pub fn statements(&self, account: AccountId) -> &[Statement] {
         self.statements.get(&account).map_or(&[], Vec::as_slice)
@@ -1133,6 +1148,14 @@ impl Engine {
             }
             Event::DayClosed { account, statement } => {
                 self.statements.entry(*account).or_default().push(*statement);
+                let positions = self.accounts.get(account).expect(UNKNOWN).positions.iter();
+                let held = positions
+                    .filter(|(_, position)| position.qty != 0)
+                    .map(|(symbol, position)| (symbol.clone(), position.qty));
+                self.evenings.entry(*account).or_default().push(held.collect());
+            }
+            Event::MarketClosed { close } => {
+                self.market_closes.insert(close.date, (recorded.seq, close.clone()));
             }
             Event::InstrumentListed { instrument } => {
                 // After a split, an option can get a symbol that another one had before.

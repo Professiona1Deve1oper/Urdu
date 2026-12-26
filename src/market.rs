@@ -154,10 +154,32 @@ pub struct BondFigures {
 
 impl View {
     pub fn of(engine: &Engine) -> View {
-        let (date, curve) = (engine.date(), engine.rates().curve.clone());
+        let prices = engine.market().map(|(instrument, quote)| (instrument, quote.mid()));
+        let shares = |symbol: &str| engine.split_since(symbol, 0);
+        View::from_prices(engine.date(), engine.rates().curve.clone(), prices, shares)
+    }
+
+    /// The market as it closed on a day, if that was saved.
+    pub fn on_evening(engine: &Engine, date: Date) -> Option<View> {
+        let (event, close) = engine.market_close(date)?;
+        let prices = close
+            .prices
+            .iter()
+            .filter_map(|(symbol, price)| Some((engine.instrument(symbol)?, *price)));
+        let shares =
+            |symbol: &str| engine.split_since(symbol, 0) / engine.split_since(symbol, event);
+        Some(View::from_prices(date, close.curve.clone(), prices, shares))
+    }
+
+    fn from_prices<'a>(
+        date: Date,
+        curve: Vec<CurvePoint>,
+        prices: impl Iterator<Item = (&'a Instrument, Price)>,
+        shares_of: impl Fn(&str) -> u32,
+    ) -> View {
         let mut spots = BTreeMap::new();
-        for (instrument, quote) in engine.market() {
-            let mid = quote.mid().as_f64();
+        for (instrument, price) in prices {
+            let mid = price.as_f64();
             match &instrument.product {
                 Product::Stock | Product::Fx { .. } => {
                     spots.insert(instrument.symbol.clone(), mid);
@@ -169,8 +191,7 @@ impl View {
                 _ => {}
             }
         }
-        let shares = STOCKS.iter().map(|(symbol, ..)| (*symbol).to_owned());
-        let shares = shares.map(|symbol| (symbol.clone(), engine.split_since(&symbol, 0)));
+        let shares = STOCKS.iter().map(|(symbol, ..)| ((*symbol).to_owned(), shares_of(symbol)));
         View { date, curve, spots, shares: shares.collect(), extra_volatility: 0.0 }
     }
 
@@ -215,6 +236,28 @@ impl View {
         let (shift, tilt) = (normal_draw(random) * 0.05, normal_draw(random) * 0.02);
         move_curve(&mut view.curve, shift, tilt, 0.01);
         view
+    }
+
+    /// The same market, with prices for shares of the size that they had in another one.
+    pub fn with_shares_of(&self, other: &View) -> View {
+        let mut view = View { shares: other.shares.clone(), ..self.clone() };
+        for (symbol, spot) in &mut view.spots {
+            *spot *= f64::from(self.shares(symbol)) / f64::from(other.shares(symbol));
+        }
+        view
+    }
+
+    /// The prices of stocks, currencies and oil.
+    pub fn spots(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.spots.iter().map(|(symbol, spot)| (symbol.as_str(), *spot))
+    }
+
+    pub fn is_oil(symbol: &str) -> bool {
+        symbol == OIL
+    }
+
+    pub fn is_currency(symbol: &str) -> bool {
+        is_currency(symbol)
     }
 
     /// The same market with one price and the date changed.

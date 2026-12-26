@@ -8,6 +8,7 @@
 //! * [`performance`] looks back at how an account has done.
 //! * [`past`] replays the events to show an account as it was at any moment.
 //! * [`strategy`] shows what options and shares earn together.
+//! * [`explain`] tells where a day's profit came from.
 //! * [`export`] writes files for spreadsheets.
 //! * [`bot`] is an optional trading bot with an account of its own.
 //! * [`api`] is the HTTP interface, for the trading screen and simple programs.
@@ -17,6 +18,7 @@ pub mod api;
 pub mod bot;
 pub mod desk;
 pub mod domain;
+pub mod explain;
 pub mod export;
 pub mod fix;
 pub mod journal;

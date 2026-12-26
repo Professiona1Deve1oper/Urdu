@@ -26,6 +26,7 @@ use crate::{
         Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest, Pair, PairRequest, Period,
         Price, Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId, Side, Status, TimeInForce,
     },
+    explain::{self, Breakdown},
     export,
     market::{
         self, BondFigures, Dividend, Point, SharedHistory, Shock, Split, SwapFigures, Theory, View,
@@ -75,6 +76,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/risk", get(risk))
         .route("/api/accounts/{id}/performance", get(performance))
         .route("/api/accounts/{id}/past", get(look_back))
+        .route("/api/accounts/{id}/profit", get(explain_profit))
         .route("/api/accounts/{id}/trades.csv", get(trades_file))
         .route("/api/accounts/{id}/days.csv", get(days_file))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
@@ -1245,6 +1247,21 @@ async fn activity(State(desk): State<Desk>, id: Id) -> ApiResult<Json<Vec<Record
         })
         .await??;
     Ok(Json(list))
+}
+
+#[derive(Deserialize)]
+struct Of {
+    date: Option<Date>,
+}
+
+/// Where the profit of a day came from. Without a date, of today so far.
+async fn explain_profit(
+    State(desk): State<Desk>,
+    id: Id,
+    filter: Result<Query<Of>, QueryRejection>,
+) -> ApiResult<Json<Breakdown>> {
+    let (Path(id), Query(Of { date })) = (id?, filter?);
+    Ok(Json(desk.call(move |engine| explain::of(engine, id, date)).await??))
 }
 
 async fn performance(State(desk): State<Desk>, id: Id) -> ApiResult<Json<Performance>> {

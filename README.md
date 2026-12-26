@@ -173,6 +173,12 @@ sold to pay the debt.
 A hedge lowers the margin for options you sold. A call covered by 100 of your shares needs none, and
 an option covered by a bought one with the same expiry needs only what the pair can lose.
 
+**Where the profit came from.** The performance tab divides the profit of today, or of any day before, into its
+causes: each stock that moved, currencies, oil, interest rates, time passing, your own trades, interest,
+dividends and fees. The total comes from the books and is exact. To divide it, the market of the evening
+before is moved to that of the day one cause at a time, and what you held is valued after each step. What is
+left over is put down to your trades of the day and the gap between bid and ask.
+
 **Looking back.** The **Look back** tab shows the account right after any of its events: its cash, what it
 held and which orders were open. Go through them with **Back** and **Forward** to see what each one changed.
 None of this was saved. It is worked out again from the events, in the same way as at every start. Prices are not
@@ -249,6 +255,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `POST /api/accounts/{id}/rules` | What it may not trade, and the most it can put into one share or bond: `{"banned": ["NOVA"], "max_share_pct": 20}` |
 | `GET /api/accounts/{id}/activity` | Settlements, interest, coupons, dividends, repos and margin calls, newest first |
 | `GET /api/accounts/{id}/performance` | The value at the end of each day, with the best and worst days |
+| `GET /api/accounts/{id}/profit?date=2027-01-05` | Where the profit of a day came from. Without `date`, today so far |
 | `GET /api/accounts/{id}/past?step=5` | The account right after its fifth event. Without `step`, after the latest |
 | `GET /api/accounts/{id}/trades.csv`, `.../days.csv` | All trades or days as a file for a spreadsheet |
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
@@ -344,7 +351,7 @@ the settings to connect with:
   `src/domain/pair.rs` trades one stock against another, `src/domain/rebalance.rs` divides the money, and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
-  options earn, `src/performance.rs` looks back at each day, `src/past.rs` at each event, and `src/export.rs` writes the files for
+  options earn, `src/performance.rs` looks back at each day, `src/past.rs` at each event, `src/explain.rs` says where profits came from, and `src/export.rs` writes the files for
   spreadsheets. `src/api.rs` is the HTTP interface, and the trading screen is in `static`.
 
 ## Tests

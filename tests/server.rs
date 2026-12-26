@@ -274,6 +274,26 @@ async fn the_past_is_exactly_as_it_was() {
 }
 
 #[tokio::test]
+async fn a_profit_is_broken_down_over_http() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let order = json!({
+        "account": 1, "client_order_id": "a", "symbol": "NOVA", "side": "buy", "type": "market", "qty": 9
+    });
+    send(&app, "POST", "/api/orders", order).await;
+    send(&app, "POST", "/api/day/end", json!({})).await;
+    let first = get(&app, "/api/accounts/1/profit?date=2027-01-04").await;
+    assert_eq!((&first["since"], &first["parts"][0]["cause"]), (&Value::Null, &json!("trades")));
+    let today = get(&app, "/api/accounts/1/profit").await;
+    assert_eq!((&today["date"], &today["since"]), (&json!("2027-01-05"), &json!("2027-01-04")));
+    let day = get(&app, "/api/accounts/1").await["profit_today"].clone();
+    assert_eq!(today["total"], day);
+    let (status, _) =
+        send(&app, "GET", "/api/accounts/1/profit?date=2026-01-01", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn an_account_is_rebalanced_over_http() {
     let folder = tempfile::tempdir().unwrap();
     let app = start_new(&folder.path().join("urdu.db")).await;

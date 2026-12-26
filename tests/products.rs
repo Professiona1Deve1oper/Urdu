@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use urdu::{
     domain::*,
+    explain::{self, Breakdown, Cause},
     fix::orders,
     market::{self, History, View},
     scenario::Portfolio,
@@ -381,6 +382,125 @@ fn the_market_goes_on_as_if_nothing_happened() {
     }
     assert_eq!(desk.engine.account(1).unwrap().position_qty("NOVA"), 800);
     assert_eq!(market::next_split("NOVA", desk.engine.date()).map(|split| split.into), None);
+}
+
+// ---- Where profits come from ----
+
+fn part(breakdown: &Breakdown, cause: Cause, symbol: Option<&str>) -> f64 {
+    let is_it = |part: &&explain::Part| part.cause == cause && part.symbol.as_deref() == symbol;
+    breakdown.parts.iter().find(is_it).map_or(0.0, |part| part.amount.cents() as f64 / 100.0)
+}
+
+/// Every breakdown adds up, and agrees with the statements.
+fn check_breakdowns(engine: &Engine, account: AccountId) {
+    let mut before = engine.account(account).unwrap().deposited;
+    let days = engine.statements(account).iter().map(|day| (Some(day.date), day.equity));
+    let now = engine.summary(account).unwrap().equity;
+    for (date, equity) in days.chain([(None, now)]) {
+        let day = explain::of(engine, account, date).unwrap();
+        assert_eq!(day.total, equity - before);
+        assert_eq!(day.parts.iter().map(|part| part.amount).sum::<Money>(), day.total, "{day:?}");
+        before = equity;
+    }
+}
+
+/// Buys a bit of everything, and then only watches.
+fn holding_everything() -> Desk {
+    fastrand::seed(11);
+    let mut desk = full_market("10000000");
+    let first = |desk: &Desk, is_it: fn(&Product) -> bool| {
+        // Not the first one, which can end on the same day.
+        let list = desk.engine.market().filter(|(instrument, _)| is_it(&instrument.product));
+        list.map(|(instrument, _)| instrument.symbol.clone()).last().unwrap()
+    };
+    let kinds: [fn(&Product) -> bool; 6] = [
+        |product| matches!(product, Product::Stock),
+        |product| matches!(product, Product::Option { .. }),
+        |product| matches!(product, Product::Bond { .. }),
+        |product| matches!(product, Product::Future { .. }),
+        |product| matches!(product, Product::Swap { .. }),
+        |product| matches!(product, Product::Fx { .. }),
+    ];
+    for kind in kinds {
+        let symbol = first(&desk, kind);
+        assert_eq!(desk.place(&symbol, Buy, 5, Pricing::Market).status, Status::Filled, "{symbol}");
+    }
+    desk.place("NOVA", Buy, 100, Pricing::Market);
+    desk
+}
+
+#[test]
+fn a_profit_is_explained_by_what_the_market_did() {
+    let mut desk = holding_everything();
+    let first = explain::of(&desk.engine, 1, None).unwrap();
+    assert_eq!(first.since, None);
+    let causes: Vec<Cause> = first.parts.iter().map(|part| part.cause).collect();
+    assert_eq!(causes, [Cause::Trades, Cause::Fees], "nothing was held the evening before");
+
+    for _ in 0..8 {
+        market::next_day(&mut desk.engine).unwrap();
+        (0..20).for_each(|_| market::tick(&mut desk.engine));
+        let today = explain::of(&desk.engine, 1, None).unwrap();
+        // Nobody traded, so the market explains it all but for rounding and the bid and ask gap.
+        let rest = part(&today, Cause::Trades, None);
+        assert!(rest.abs() < 60.0, "{today:?}");
+        assert!(today.parts.len() >= 6, "{today:?}");
+    }
+    check_breakdowns(&desk.engine, 1);
+
+    let before = explain::of(&desk.engine, 1, None).unwrap();
+    let shock = market::Shock { stocks: -10.0, ..market::Shock::default() };
+    let nova = desk.engine.quote("NOVA").unwrap().mid().as_f64();
+    market::shock(&mut desk.engine, &shock);
+    let after = explain::of(&desk.engine, 1, None).unwrap();
+    let moved = |cause, symbol| part(&after, cause, symbol) - part(&before, cause, symbol);
+    let expected = -10.0 * nova;
+    let lost = moved(Cause::Stock, Some("NOVA"));
+    assert!((lost / expected - 1.0).abs() < 0.02, "{lost} is not about {expected}");
+    assert!(moved(Cause::Rates, None).abs() < 25.0);
+    assert!(moved(Cause::Currency, Some("EURUSD")).abs() < 1.0);
+}
+
+#[test]
+fn a_split_is_not_a_loss_in_the_breakdown() {
+    let mut desk = holding_everything();
+    let call = desk.engine.market().map(|(option, _)| option.clone()).find(|option| {
+        matches!(&option.product, Product::Option { underlying, expiry, .. }
+            if underlying == "NOVA" && *expiry > date("2027-01-20"))
+    });
+    let call = call.unwrap().symbol;
+    desk.place(&call, Buy, 5, Pricing::Market);
+    market::next_day(&mut desk.engine).unwrap();
+    market::split(&mut desk.engine, "NOVA", 2).unwrap();
+    market::tick(&mut desk.engine);
+    let today = explain::of(&desk.engine, 1, None).unwrap();
+    assert!(part(&today, Cause::Trades, None).abs() < 100.0, "{today:?}");
+    // It is still right a day later, when both evenings are in the past.
+    market::next_day(&mut desk.engine).unwrap();
+    let yesterday = explain::of(&desk.engine, 1, Some(date("2027-01-05"))).unwrap();
+    assert!(part(&yesterday, Cause::Trades, None).abs() < 100.0, "{yesterday:?}");
+    check_breakdowns(&desk.engine, 1);
+}
+
+#[test]
+fn breakdowns_survive_a_restart_and_old_journals() {
+    let mut desk = holding_everything();
+    for _ in 0..3 {
+        market::next_day(&mut desk.engine).unwrap();
+    }
+    let journal = desk.engine.take_unsaved();
+    let day = Some(date("2027-01-06"));
+    let breakdown = explain::of(&desk.engine, 1, day).unwrap();
+    let replayed = Engine::replay(journal.clone());
+    assert_eq!(explain::of(&replayed, 1, day).unwrap(), breakdown);
+
+    // Before there were breakdowns, closing prices were not saved.
+    let is_old = |recorded: &Recorded| !matches!(recorded.event, Event::MarketClosed { .. });
+    let old = Engine::replay(journal.into_iter().filter(is_old));
+    let vague = explain::of(&old, 1, day).unwrap();
+    assert_eq!(vague.total, breakdown.total);
+    assert_eq!(vague.parts[0].cause, Cause::Prices);
+    assert!(explain::of(&old, 1, Some(date("2027-01-09"))).is_err(), "a Saturday");
 }
 
 // ---- Rebalancing ----
@@ -1392,6 +1512,7 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     assert!(replayed.orders(desk.account).eq(desk.engine.orders(desk.account)));
     assert!(replayed.repos(desk.account).eq(desk.engine.repos(desk.account)));
     assert!(replayed.alerts(desk.account).eq(desk.engine.alerts(desk.account)));
+    check_breakdowns(&desk.engine, desk.account);
     assert!(replayed.pairs(desk.account).eq(desk.engine.pairs(desk.account)));
     for pair in desk.engine.pairs(desk.account) {
         assert_eq!(pair.orders.len(), if pair.status == PairStatus::Traded { 2 } else { 0 });

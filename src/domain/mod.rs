@@ -40,7 +40,7 @@ pub use rebalance::Change;
 pub use repo::{Direction, Repo, RepoId};
 pub use risk::Rejection;
 pub use split::SPLITS;
-pub use statement::Statement;
+pub use statement::{MarketClose, Statement};
 pub use summary::{AccountSummary, PositionSummary};
 
 pub type AccountId = u64;

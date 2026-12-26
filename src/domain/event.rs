@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AccountId, AlertId, Date, Exit, Instrument, Limits, Money, OrderId, OrderRequest, PairId,
-    PairRequest, Period, Price, Pricing, Qty, Ratio, Repo, RepoId, Side, Statement,
+    AccountId, AlertId, Date, Exit, Instrument, Limits, MarketClose, Money, OrderId, OrderRequest,
+    PairId, PairRequest, Period, Price, Pricing, Qty, Ratio, Repo, RepoId, Side, Statement,
 };
 
 /// Everything that can happen. The journal of these events is the system of record.
@@ -15,6 +15,8 @@ pub enum Event {
     DayStarted { date: Date },
     /// Written for every account at the end of a day.
     DayClosed { account: AccountId, statement: Statement },
+    /// Written once at the end of a day. It is only used to look back at where profits came from.
+    MarketClosed { close: MarketClose },
     InstrumentListed { instrument: Instrument },
     InstrumentDelisted { symbol: String },
     /// The closing price of the day, and how much changed hands in the auction.

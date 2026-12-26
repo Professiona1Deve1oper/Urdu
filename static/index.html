@@ -84,6 +84,11 @@
   .chart .series { fill: none; stroke: var(--line-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
   .chart .second { fill: none; stroke: var(--quiet); stroke-width: 2; stroke-linejoin: round; }
   .swatch { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--quiet); vertical-align: 4px; margin-right: 5px; }
+  .bar { position: relative; min-width: 120px; height: 12px; }
+  .bar::before { content: ''; position: absolute; left: 50%; top: -3px; bottom: -3px; border-left: 1px solid var(--line); }
+  .bar i { position: absolute; top: 0; bottom: 0; left: 50%; border-radius: 0 3px 3px 0; background: var(--mark-buy); }
+  .bar i.down { left: auto; right: 50%; border-radius: 3px 0 0 3px; background: var(--mark-sell); }
+  @media (max-width: 700px) { #profit :is(th, td):nth-child(2) { display: none; } .bar { min-width: 80px; } }
   .swatch.main { border-color: var(--line-1); }
   .chart .dot { fill: var(--line-1); stroke: var(--panel); stroke-width: 2; }
   .chart .mark { stroke: var(--panel); stroke-width: 2; paint-order: stroke; }
@@ -376,6 +381,9 @@
       <div id="performance" role="tabpanel">
         <div id="performance-totals"></div>
         <div class="pad"><div id="equity"></div></div>
+        <h3>Where the profit came from <select id="profit-day" aria-label="Which day" style="width:auto;margin-left:8px"></select></h3>
+        <div class="scroll" id="profit"></div>
+        <p class="note-line quiet" id="profit-note"></p>
         <p class="note-line"><a id="trades-file" download>Download all trades</a> or <a id="days-file" download>all days</a> for a spreadsheet.</p>
         <div class="scroll" id="days"></div>
       </div>

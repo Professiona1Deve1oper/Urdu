@@ -1,8 +1,9 @@
 //! What happens besides trading: the end of a day, repos and margin calls.
 
 use super::{
-    AccountId, Date, Direction, Engine, Error, Event, Money, OptionKind, OrderRequest, Price,
-    Pricing, Product, Qty, Quote, Rejection, Repo, RepoId, RepoRate, Side, Statement, TimeInForce,
+    AccountId, Date, Direction, Engine, Error, Event, MarketClose, Money, OptionKind, OrderRequest,
+    Price, Pricing, Product, Qty, Quote, Rejection, Repo, RepoId, RepoRate, Side, Statement,
+    TimeInForce,
     engine::{conflict, invalid, is_bond, is_swap},
 };
 
@@ -29,6 +30,20 @@ impl Engine {
         Ok(())
     }
 
+    /// What an account is worth now.
+    pub fn statement(&self, account: AccountId) -> Result<Statement, Error> {
+        let summary = self.summary(account)?;
+        Ok(Statement {
+            date: self.date,
+            equity: summary.equity,
+            realized: summary.realized,
+            unrealized: summary.unrealized,
+            interest: summary.interest,
+            dividends: summary.account.dividends,
+            fees: summary.account.fees,
+        })
+    }
+
     /// Ends the trading day: holds the closing auctions, expires orders and contracts, pays out profits, losses and interest,
     /// and moves on to the next business day.
     pub fn end_day(&mut self) -> Date {
@@ -49,6 +64,21 @@ impl Engine {
             }
         }
 
+        let is_source = |instrument: &super::Instrument| {
+            matches!(
+                instrument.product,
+                Product::Stock | Product::Fx { .. } | Product::Future { .. }
+            )
+        };
+        let prices = self
+            .quotes
+            .values()
+            .filter(|quote| is_source(&self.instruments[&quote.symbol]))
+            .map(|quote| (quote.symbol.clone(), quote.mid()))
+            .collect();
+        let close = MarketClose { date: today, prices, curve: self.rates.curve.clone() };
+        self.record(Event::MarketClosed { close });
+
         // Stocks that options depend on never expire, so the order does not matter here.
         for symbol in self.ending(|instrument| instrument.expiry(), today) {
             let price = self.final_price(&symbol);
@@ -61,16 +91,7 @@ impl Engine {
         }
 
         for account in self.account_ids() {
-            let summary = self.summary(account).expect("the account exists");
-            let statement = Statement {
-                date: today,
-                equity: summary.equity,
-                realized: summary.realized,
-                unrealized: summary.unrealized,
-                interest: summary.interest,
-                dividends: summary.account.dividends,
-                fees: summary.account.fees,
-            };
+            let statement = self.statement(account).expect("the account exists");
             self.record(Event::DayClosed { account, statement });
         }
 
