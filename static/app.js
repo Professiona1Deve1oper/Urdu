@@ -108,10 +108,16 @@ const nameOf = (i) => button(i.symbol, 'price', () => chartSymbol(i.symbol));
 const cell = (content, className = '') => el('td', className, content);
 
 function showMarket(latest) {
-  const changed = !market || market.instruments.length !== latest.instruments.length || market.date !== latest.date;
+  const listed = ({ instruments }) => instruments.map((i) => i.symbol).join();
+  const changed = !market || listed(market) !== listed(latest) || market.date !== latest.date;
+  const before = market && find(ticket.symbol.value);
   market = latest;
+  const now = find(ticket.symbol.value);
+  // After a split, or once a contract has ended, the old price on the ticket is far off.
+  if (before && before.shares !== now?.shares) ticket.limit_price.value = '';
   $('date').textContent = day(market.date);
   if (changed) fillChoices();
+  if (!ticket.limit_price.value && document.activeElement !== ticket.limit_price) ticket.limit_price.value = find(ticket.symbol.value).ask;
   showProducts();
   showCurve();
 }
@@ -125,11 +131,11 @@ function fillChoices() {
     return group;
   }));
   ticket.symbol.value = find(symbol) ? symbol : market.instruments.find((i) => kindOf(i) === 'stock').symbol;
-  if (!ticket.limit_price.value) ticket.limit_price.value = find(ticket.symbol.value).ask;
 
   const options = market.instruments.filter((i) => kindOf(i) === 'option');
   keepChoice($('underlying'), [...new Set(options.map((i) => i.product.underlying))].map((s) => [s, s]));
   keepChoice($('expiry'), [...new Set(options.map((i) => i.product.expiry))].sort().map((d) => [d, `Expires ${day(d)}`]));
+  keepChoice(splitForm.symbol, market.instruments.filter((i) => kindOf(i) === 'stock').map((i) => [i.symbol, i.symbol]));
   const bonds = market.instruments.filter((i) => kindOf(i) === 'bond');
   keepChoice($('repo-form').symbol, bonds.map((i) => [i.symbol, i.symbol]));
   keepChoice($('repo-form').days, market.rates.repo.map(({ days }) => [days, days === 1 ? '1 day' : `${days} days`]));
@@ -141,12 +147,14 @@ function keepChoice(select, list) {
   if (list.some(([id]) => String(id) === value)) select.value = value;
 }
 
+const splitForm = $('split');
 function showProducts() {
   const kind = $('products').dataset.value;
   $('chain').hidden = kind !== 'option' && kind !== 'strategy';
   $('market').hidden = kind === 'strategy';
   $('smile-box').hidden = kind !== 'option';
   $('swap-note').hidden = kind !== 'swap';
+  splitForm.hidden = kind !== 'stock';
   $('strategy').hidden = kind !== 'strategy';
   if (kind === 'strategy') return showStrategy();
   if (kind === 'option') return showChain();
@@ -156,6 +164,11 @@ function showProducts() {
     .sort((a, b) => group(a).localeCompare(group(b)) || end(a).localeCompare(end(b)));
   const quotes = (i) => [cell(pick(i, 'sell'), 'n'), cell(pick(i, 'buy'), 'n')];
   const sizes = (i) => cell(`${shares(i.bid_size)} / ${shares(i.ask_size)}`, 'n quiet');
+  // The next split or dividend, whichever is first.
+  const comingUp = ({ next_split: split, next_dividend: dividend }) => {
+    if (split && !(dividend?.date <= split.date)) return `Split into ${split.into} on ${day(split.date)}`;
+    return dividend ? `Pays ${dividend.amount} on ${day(dividend.date)}` : 'Nothing';
+  };
   const change = (i) => {
     const moved = i.last_close && ((Number(i.bid) + Number(i.ask)) / 2 / i.last_close - 1) * 100;
     const node = cell(moved ? `${moved > 0 ? '+' : ''}${moved.toFixed(2)}%` : '–', `n ${moved ? (moved > 0 ? 'up' : 'down') : 'quiet'}`);
@@ -163,8 +176,8 @@ function showProducts() {
     return node;
   };
   const [headings, row] = {
-    stock: [['Symbol', 'Name', '#Bid', '#Ask', '#On offer', '#Since the close', '#Next dividend'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i), change(i),
-      cell(i.next_dividend ? `${i.next_dividend.amount} on ${day(i.next_dividend.date)}` : 'None', 'n quiet')]],
+    stock: [['Symbol', 'Name', '#Bid', '#Ask', '#On offer', '#Since the close', '#Coming up'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i), change(i),
+      cell(comingUp(i), 'n quiet')]],
     future: [['Symbol', 'Contract', 'Expires', '#Bid', '#Ask', '#On offer', '#One contract', '#Margin'],
       (i) => [cell(i.name.split(',')[0], 'quiet name'), cell(day(i.product.expiry), 'quiet'), ...quotes(i), sizes(i),
         cell(estimate(i.ask * i.multiplier), 'n'), cell(estimate(marginOf(i)), 'n')]],
@@ -484,6 +497,8 @@ function describe({ event: e }) {
     case 'interest_paid': return `Interest on your cash: ${signed(e.amount)}`;
     case 'swap_interest_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'charged' : 'paid'} interest, with the floating rate at ${percent(e.floating_bps / 100)}: ${signed(e.amount)}`;
     case 'coupon_paid': return `${e.symbol} paid ${amount(e.amount)} interest`;
+    case 'order_split': return `The stock was split, and 1 became ${e.into}. The order goes on for ${e.symbol} ${at(e.pricing)}`;
+    case 'position_split': return e.to === e.symbol ? `${e.symbol} was split: each share became ${e.into}` : `The stock behind ${e.symbol} was split: each contract became ${e.into}, now called ${e.to}`;
     case 'dividend_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'dividend owed on your short position' : 'paid a dividend'}: ${signed(e.amount)}`;
     case 'repo_opened': return `Repo #${e.repo.id}: ${e.repo.direction === 'borrow' ? 'borrowed' : 'lent'} ${amount(e.repo.cash)} until ${day(e.repo.end)} against ${shares(e.repo.qty)} ${e.repo.symbol}`;
     case 'repo_closed': return `Repo #${e.repo} ended: ${signed(e.cash)}, including ${signed(e.interest)} interest`;
@@ -860,6 +875,20 @@ $('shock').onclick = async () => {
     sayScenario('The market has moved.');
   } catch (error) {
     sayScenario(error.message, 'down');
+  }
+  await refresh();
+};
+
+splitForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const [symbol, into] = [splitForm.symbol.value, Number(splitForm.into.value)];
+  const say = (text, className = '') => { $('split-message').textContent = text; $('split-message').className = className; };
+  if (!confirm(`Split ${symbol} for every account? Each share becomes ${into}, and costs that much less.`)) return;
+  try {
+    await api('POST', '/market/split', { symbol, into });
+    say(`Each ${symbol} share is now ${into} shares.`);
+  } catch (error) {
+    say(error.message, 'down');
   }
   await refresh();
 };

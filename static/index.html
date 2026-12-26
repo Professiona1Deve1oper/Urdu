@@ -222,6 +222,13 @@
           <span class="quiet" id="spot"></span>
         </div>
         <div class="scroll" id="market"></div>
+        <form id="split" class="chain" hidden>
+          <span class="quiet">Split a stock now:</span>
+          <select name="symbol" aria-label="Stock to split"></select>
+          <select name="into" aria-label="Shares that each one becomes"><option value="2">1 becomes 2</option><option value="4">1 becomes 4</option><option value="5">1 becomes 5</option><option value="10">1 becomes 10</option><option value="20">1 becomes 20</option></select>
+          <button>Split</button>
+          <span id="split-message" role="status"></span>
+        </form>
         <p id="swap-note" class="note-line quiet" hidden>Buy to receive the fixed rate and pay the floating one, or sell to do the opposite. Only the difference is paid, every night. The market rate is what a new swap would pay: above the fixed rate, the price is below 100.</p>
         <div id="smile-box" hidden>
           <h3>Volatility by strike price</h3>

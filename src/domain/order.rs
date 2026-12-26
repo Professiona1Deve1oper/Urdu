@@ -196,6 +196,8 @@ pub struct Order {
     pub free: Qty,
     pub free_value: Money,
     pub fees: Money,
+    /// What the fees would be higher by if the order had traded after a split of its stock.
+    pub(super) waived: Money,
     /// Why the order was rejected, canceled or expired.
     pub reason: Option<String>,
     /// When it was accepted, in milliseconds since the Unix epoch.
@@ -223,6 +225,7 @@ impl Order {
             free: 0,
             free_value: Money::ZERO,
             fees: Money::ZERO,
+            waived: Money::ZERO,
             reason: None,
             placed_at: 0,
             arrival: None,
@@ -287,7 +290,11 @@ impl Order {
     /// in many small pieces never costs more than filling it at once.
     pub(super) fn next_fee(&self, instrument: &Instrument, value: Money, qty: Qty) -> Money {
         let value = self.filled_value - self.free_value + value;
-        instrument.fee.total(value, self.filled - self.free + qty) - self.fees
+        instrument.fee.total(value, self.filled - self.free + qty) - self.waived - self.fees
+    }
+
+    pub(super) fn fee_so_far(&self, instrument: &Instrument) -> Money {
+        instrument.fee.total(self.filled_value - self.free_value, self.filled - self.free)
     }
 
     /// What could still trade if the order had this quantity and pricing.

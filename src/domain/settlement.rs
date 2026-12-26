@@ -169,7 +169,10 @@ impl Engine {
             .collect()
     }
 
-    fn holdings(&self, include: impl Fn(&super::Instrument) -> bool) -> Vec<(AccountId, String)> {
+    pub(super) fn holdings(
+        &self,
+        include: impl Fn(&super::Instrument) -> bool,
+    ) -> Vec<(AccountId, String)> {
         let mut list = Vec::new();
         for account in self.accounts.values() {
             for (symbol, position) in &account.positions {

@@ -564,3 +564,16 @@ async fn an_order_for_the_close_is_filled_when_the_day_ends() {
     let filled = client.report("F", "2").await;
     assert_eq!((filled.get(31), filled.get(851)), (Some("100.00"), None));
 }
+
+#[tokio::test]
+async fn a_split_is_reported_for_every_open_order() {
+    let folder = folder();
+    let server = Server::start(folder.path()).await;
+    let mut client = Client::log_in(&server, 1).await;
+    client.send(order("a", 10).with(40, 2).with(44, "90.00").with(59, 1)).await;
+    client.report("0", "0").await;
+    server.desk.call(|engine| engine.split("NOVA", 2)).await.unwrap().unwrap();
+    let report = client.report("D", "0").await;
+    let numbers = [38, 151, 44, 378].map(|field| report.get(field).unwrap().to_owned());
+    assert_eq!(numbers, ["20", "20", "45.00", "0"]);
+}

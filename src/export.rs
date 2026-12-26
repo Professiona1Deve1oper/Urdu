@@ -9,18 +9,28 @@ pub fn trades(engine: &Engine, account: AccountId) -> Result<String, Error> {
     engine.account(account)?;
     let mut fills: Vec<_> = engine
         .orders(account)
-        .flat_map(|order| engine.order_history(order.id).iter().map(move |fill| (order, fill)))
+        .flat_map(|order| {
+            // An option changes its symbol when its stock is split.
+            let mut symbol = "";
+            engine.order_history(order.id).iter().map(move |recorded| {
+                match &recorded.event {
+                    Event::OrderAccepted { request, .. } => symbol = &request.symbol,
+                    Event::OrderSplit { symbol: new, .. } => symbol = new,
+                    _ => {}
+                }
+                (order, symbol, recorded)
+            })
+        })
         .collect();
-    fills.sort_by_key(|(_, recorded)| recorded.seq);
+    fills.sort_by_key(|(_, _, recorded)| recorded.seq);
 
     let mut file = String::from(
         "Trading day,Time (UTC),Order,Symbol,Name,Side,Quantity,Price,Value,Bond interest,Fee\n",
     );
-    for (order, recorded) in fills {
+    for (order, symbol, recorded) in fills {
         let Event::OrderFilled { qty, price, fee, accrued, .. } = &recorded.event else {
             continue;
         };
-        let symbol = &order.request.symbol;
         let instrument = engine.instrument(symbol).ok_or(Error::NotFound("symbol"))?;
         let side = if order.request.side == Side::Buy { "Buy" } else { "Sell" };
         let (day, time, id) = (engine.date_of(recorded.seq), clock(recorded.at), order.id);

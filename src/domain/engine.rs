@@ -16,6 +16,7 @@ use super::{
     book::{Books, How, Offer},
     margin::{Pending, Terms},
     risk::{self, Standing},
+    split,
 };
 
 const MAX_DEPOSIT: Money = Money::from_cents(100_000_000_000);
@@ -67,6 +68,8 @@ pub struct Engine {
     pub(super) crowds: HashMap<String, Vec<CrowdOrder>>,
     /// The latest closing price of each stock, and its day.
     pub(super) closes: HashMap<String, (Date, Price)>,
+    /// Of each stock: the number of the event, the day, and what one share became.
+    pub(super) splits: HashMap<String, Vec<(u64, Date, u32)>>,
     pub(super) rates: Rates,
     pub(super) orders: BTreeMap<OrderId, Order>,
     history: HashMap<OrderId, Vec<Recorded>>,
@@ -351,10 +354,20 @@ impl Engine {
     }
 
     /// Finds the order that a repeated request already created.
+    /// What the client sent. A split changes the order later, but not this.
+    fn asked_for(&self, id: OrderId) -> Option<&OrderRequest> {
+        match &self.order_history(id).first()?.event {
+            Event::OrderAccepted { request, .. } | Event::OrderRejected { request, .. } => {
+                Some(request)
+            }
+            _ => None,
+        }
+    }
+
     fn placed_before(&self, request: &OrderRequest) -> Result<Option<OrderId>, Error> {
         let key = (request.account, request.client_order_id.clone());
         match self.by_client_id.get(&key) {
-            Some(id) if self.orders[id].request == *request => Ok(Some(*id)),
+            Some(id) if self.asked_for(*id) == Some(request) => Ok(Some(*id)),
             Some(_) => conflict("this client_order_id was already used for a different order"),
             None => Ok(None),
         }
@@ -1011,6 +1024,32 @@ impl Engine {
             Event::AuctionHeld { symbol, price, .. } => {
                 self.closes.insert(symbol.clone(), (self.date, *price));
             }
+            Event::StockSplit { symbol, into } => {
+                let split = (recorded.seq, self.date, *into);
+                self.splits.entry(symbol.clone()).or_default().push(split);
+                if let Some((_, close)) = self.closes.get_mut(symbol) {
+                    *close = split::exact(*close, *into);
+                }
+            }
+            Event::OrderSplit { order: id, into, symbol, pricing, exit } => {
+                let order = self.orders.get_mut(id).expect(UNKNOWN);
+                self.books.remove(order);
+                let old = order.request.symbol.clone();
+                order.split(&self.instruments[&old], *into, symbol, *pricing, *exit);
+                if let Some(open) = self.open_by_symbol.get_mut(&old) {
+                    open.remove(id);
+                }
+                self.open_by_symbol.entry(symbol.clone()).or_default().insert(*id);
+            }
+            Event::PositionSplit { account, symbol, into, to } => {
+                let positions = &mut self.account_mut(*account).positions;
+                let old = positions.remove(symbol).unwrap_or_default();
+                // An option can get the symbol of one that this account traded before.
+                let new = positions.entry(to.clone()).or_default();
+                new.qty += old.qty * i64::from(*into);
+                new.cost += old.cost;
+                new.realized += old.realized;
+            }
             Event::DayStarted { date } => {
                 self.date = *date;
                 self.days.push((recorded.seq, *date));
@@ -1020,6 +1059,8 @@ impl Engine {
                 self.statements.entry(*account).or_default().push(*statement);
             }
             Event::InstrumentListed { instrument } => {
+                // After a split, an option can get a symbol that another one had before.
+                self.delisted.remove(&instrument.symbol);
                 self.instruments.insert(instrument.symbol.clone(), instrument.clone());
             }
             Event::InstrumentDelisted { symbol } => {

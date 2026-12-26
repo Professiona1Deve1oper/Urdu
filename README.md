@@ -41,6 +41,8 @@ swaps, futures and options are priced from it, so bonds fall when rates rise.
 
 **Stocks.** Four of the six pay a dividend every three months, to whoever held the share the day before.
 The share price drops by the same amount. If you sold the share short, you owe the dividend.
+Two of them also split their shares: NOVA into 2 on 18 January, and ORBT into 4 on 1 March 2027. You
+can split any stock yourself, below the list of stocks.
 
 **Options.** They can only be used at expiry, and pay the difference in cash. Prices come from the
 Black-Scholes model. The option chain shows how each price reacts: delta is the change when the stock
@@ -137,6 +139,17 @@ then the oldest orders. An account never ends up on both sides. The price can be
 the market, so an order without a limit needs enough money for that. It becomes the closing price,
 which also decides what options on the stock pay if they end that day.
 
+**Stock splits.** Each share becomes 2, 4, 5, 10 or 20, and costs that much less. Nobody gains or loses:
+- Positions have more shares, and what they cost in total stays the same.
+- Open orders get the new quantity and price. If the price does not divide evenly, a limit is rounded in
+  your favor, and a stop away from the market, so that the split cannot set it off.
+- Options get more contracts and a lower strike price, and with it a new symbol.
+- Dividends for each share get smaller, by part of a cent more if they do not divide evenly.
+- Finished orders stay as they were. Charts show old prices as if there had always been this many shares.
+
+A split into 3 is refused, because prices could not be divided exactly. So is one that would bring the
+price below 5.00. Closing options costs more afterwards, because the fee is for each contract.
+
 **Blocks.** One order can be shared by up to 20 accounts, each with its own quantity. The block trades
 as one, and every trade is split in proportion to what each account asked for, at the same price.
 Nobody gets the cheap part while someone else pays more. If one account fails its checks, nothing is
@@ -214,6 +227,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/payoff?underlying=NOVA` | The same for what the account holds |
 | `GET /api/repos?account=1`, `POST /api/repos` | List or agree repos |
 | `GET /api/market` | The date, the yield curve and every product with its prices |
+| `POST /api/market/split` | Split a stock now, with `symbol` and `into` |
 | `POST /api/market/shock` | Really move the market, with the same body as a scenario |
 | `POST /api/day/end?days=1` | End one or more days, at most 31 |
 | `GET /api/chart?account=1&symbol=NOVA` | The last 15 minutes of prices, with your trades and open orders |
@@ -268,6 +282,8 @@ the settings to connect with:
 
 - Order types are market, limit, stop and stop limit. A market order marked as a day order counts as
   "immediate or cancel", because it never waits.
+- After a stock split, every open order gets a report with `ExecType` (150) `D` and
+  `ExecRestatementReason` (378) `0`, with the new quantities and prices.
 - `TimeInForce` (59) set to `7` waits for the closing auction.
 - `MaxFloor` (111) shows only that much of an order, and `ExecInst` (18) set to `6` makes it only wait.
 - Reports cover all orders of the account, also those from the trading screen.
@@ -288,6 +304,7 @@ the settings to connect with:
 - `src/fix.rs` and `src/fix` let other programs trade with FIX. Reports are made from the saved events,
   so none can get lost.
 - `src/domain/book.rs` finds whom an order trades with, `src/domain/auction.rs` finds the closing price,
+  `src/domain/split.rs` splits stocks,
   and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what

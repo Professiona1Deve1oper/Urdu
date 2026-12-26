@@ -39,6 +39,8 @@ pub struct Bot {
 struct Prices {
     recent: VecDeque<i64>,
     was_rising: Option<bool>,
+    /// How many shares one of the first shares is now.
+    shares: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +110,13 @@ impl Bot {
         let quotes: Vec<Quote> = stocks.map(|(_, quote)| quote.clone()).collect();
         for quote in quotes {
             let prices = self.prices.entry(quote.symbol.clone()).or_default();
+            // Without this, a split would look like a crash.
+            let shares = engine.split_since(&quote.symbol, 0);
+            if shares > prices.shares && prices.shares > 0 {
+                let split = i64::from(shares / prices.shares);
+                prices.recent.iter_mut().for_each(|price| *price /= split);
+            }
+            prices.shares = shares;
             let trend = prices.add(quote.mid().micros());
             if let (Some(account), Some(trend)) = (self.account, trend) {
                 trade(engine, account, &quote, trend)?;
@@ -230,6 +239,18 @@ mod tests {
         engine.list(nova).unwrap();
         assert_eq!(bot.start(&mut engine), Ok(1));
         (bot, engine)
+    }
+
+    #[test]
+    fn a_split_does_not_look_like_a_crash() {
+        let (mut bot, mut engine) = started();
+        run(&mut bot, &mut engine, falling_then_rising());
+        let held = |engine: &Engine| engine.account(1).unwrap().position_qty("NOVA");
+        let (before, mid) = (held(&engine), engine.quote("NOVA").unwrap().mid().micros() / 10_000);
+        assert!(before > 0);
+        engine.split("NOVA", 2).unwrap();
+        run(&mut bot, &mut engine, (1..=5).map(|n| mid / 2 + n));
+        assert_eq!(held(&engine), before * 2);
     }
 
     fn falling_then_rising() -> impl Iterator<Item = i64> {

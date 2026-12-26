@@ -2,7 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use urdu::{domain::*, fix::orders, market, scenario::Portfolio, strategy};
+use urdu::{
+    domain::*,
+    fix::orders,
+    market::{self, History, View},
+    scenario::Portfolio,
+    strategy,
+};
 
 use OptionKind::{Call, Put};
 use Side::{Buy, Sell};
@@ -201,16 +207,180 @@ fn idle_cash_earns_interest_but_money_from_short_sales_does_not() {
 fn a_dividend_moves_value_from_the_share_to_cash() {
     fastrand::seed(1);
     let mut desk = full_market("1000000");
-    let due = market::next_dividend("NOVA", desk.engine.date()).unwrap();
+    let due = market::next_dividend(&desk.engine, "NOVA").unwrap();
     assert_eq!((due.date, due.amount), (date("2027-02-10"), money("1.40")));
-    assert_eq!(market::next_dividend("HELX", desk.engine.date()), None);
+    assert_eq!(market::next_dividend(&desk.engine, "HELX"), None);
     desk.trade("NOVA", Buy, 100);
     while desk.engine.date() < date("2027-02-10") {
         assert_eq!(desk.summary().account.dividends, Money::ZERO);
         market::next_day(&mut desk.engine).unwrap();
     }
     assert_eq!(desk.summary().account.dividends, money("140"));
-    assert_eq!(market::next_dividend("NOVA", desk.engine.date()).unwrap().date, date("2027-05-10"));
+    assert_eq!(market::next_dividend(&desk.engine, "NOVA").unwrap().date, date("2027-05-10"));
+}
+
+// ---- Stock splits ----
+
+/// A stock at 100.00 with a call at 100 and a put at 95, and some of each.
+fn split_desk() -> Desk {
+    let mut desk = desk();
+    desk.stock();
+    desk.quote("NOVA", "100.01", "100.03");
+    for (kind, strike) in [(Call, "100"), (Put, "95")] {
+        let expiry = date("2027-01-15");
+        let (symbol, name) = option_names("NOVA", kind, price(strike), expiry);
+        let product =
+            Product::Option { underlying: "NOVA".into(), kind, strike: price(strike), expiry };
+        let (tick, fee) = (price("0.01"), Fee::PerUnit(money("0.65")));
+        let option =
+            Instrument { symbol: symbol.clone(), name, tick, multiplier: 100, fee, product };
+        desk.engine.list(option).unwrap();
+        desk.quote(&symbol, "2.01", "2.03");
+    }
+    desk
+}
+
+const OLD_CALL: &str = "NOVA-15JAN27-100C";
+const OLD_PUT: &str = "NOVA-15JAN27-95P";
+
+#[test]
+fn a_split_changes_the_shares_but_not_the_money() {
+    let mut desk = split_desk();
+    desk.trade("NOVA", Buy, 300);
+    desk.trade(OLD_CALL, Sell, 3);
+    desk.trade(OLD_PUT, Buy, 2);
+    let before = desk.summary();
+    desk.engine.split("NOVA", 4).unwrap();
+    let after = desk.summary();
+
+    assert_eq!(after.account.cash, before.account.cash);
+    assert_eq!((after.equity, after.unrealized), (before.equity, before.unrealized));
+    assert_eq!((after.margin, after.buying_power), (before.margin, before.buying_power));
+    let held: Vec<_> = after.positions.iter().map(|p| (p.symbol.as_str(), p.qty)).collect();
+    assert_eq!(held, [("NOVA", 1_200), ("NOVA-15JAN27-23.75P", 8), ("NOVA-15JAN27-25C", -12)]);
+    let call = desk.engine.instrument("NOVA-15JAN27-25C").unwrap();
+    assert_eq!((call.strike(), call.name.as_str()), (Some(price("25")), "NOVA 25 call, 15JAN27"));
+    assert!(!desk.engine.is_listed(OLD_CALL) && desk.engine.quote(OLD_CALL).is_none());
+    assert_eq!(desk.engine.quote("NOVA").unwrap().bid, price("25.0025"));
+}
+
+#[test]
+fn open_orders_go_on_after_a_split_and_never_at_a_worse_price() {
+    let mut desk = split_desk();
+    desk.trade("NOVA", Buy, 100);
+    let mut place = |side, pricing| {
+        let order = desk.place("NOVA", side, 10, pricing);
+        assert_eq!(order.status, Status::New, "{:?}", order.reason);
+        (order.id, order.request.clone())
+    };
+    let buy = place(Buy, Pricing::Limit(price("99.99")));
+    let sell = place(Sell, Pricing::Limit(price("100.05")));
+    let stop = place(Sell, Pricing::Stop { stop: price("99.99"), limit: None });
+    let tiny = place(Buy, Pricing::Limit(price("0.01")));
+    desk.engine.split("NOVA", 2).unwrap();
+    let order = |id| desk.engine.order(id).unwrap();
+    assert_eq!((order(buy.0).qty, order(buy.0).pricing), (20, Pricing::Limit(price("49.99"))));
+    assert_eq!(order(sell.0).pricing, Pricing::Limit(price("50.03")));
+    assert_eq!(order(stop.0).stop, Some(price("49.99")), "one step further from the market");
+    assert_eq!(order(tiny.0).status, Status::Canceled);
+
+    // The split itself sets nothing off, and a request that is sent again is still recognized.
+    desk.quote("NOVA", "50.00", "50.02");
+    for (id, request) in [buy, sell, stop] {
+        assert_eq!(desk.engine.order(id).unwrap().status, Status::New);
+        assert_eq!(desk.engine.place(request), Ok((id, false)));
+    }
+    desk.quote("NOVA", "49.97", "49.99");
+    assert_eq!(desk.engine.order(1).unwrap().filled, 100, "finished orders stay as they were");
+    assert_eq!(desk.engine.order(2).unwrap().filled, 20);
+}
+
+#[test]
+fn half_an_option_order_is_not_charged_again_after_a_split() {
+    let mut desk = split_desk();
+    let size = |desk: &mut Desk, symbol: &str, ask: &str, ask_size| {
+        let (bid, ask) = (price("0.50"), price(ask));
+        let quote = Quote { symbol: symbol.into(), bid, ask, bid_size: 1, ask_size };
+        desk.engine.update_quote(quote).unwrap();
+    };
+    size(&mut desk, OLD_CALL, "2.00", 4);
+    let id = desk.place(OLD_CALL, Buy, 10, Pricing::Limit(price("2.00"))).id;
+    assert_eq!(desk.engine.order(id).unwrap().fees, money("2.60"));
+    desk.engine.split("NOVA", 2).unwrap();
+    let order = desk.engine.order(id).unwrap();
+    assert_eq!((order.filled, order.qty), (8, 20));
+    size(&mut desk, "NOVA-15JAN27-50C", "1.00", 100);
+    let order = desk.engine.order(id).unwrap();
+    // 4 old contracts and 12 new ones.
+    assert_eq!((order.status, order.fees), (Status::Filled, money("10.40")));
+    assert_eq!(order.filled_value, money("2000"));
+}
+
+#[test]
+fn a_new_strike_can_take_the_symbol_of_an_old_one() {
+    let mut desk = split_desk();
+    let expiry = date("2027-01-15");
+    let (symbol, name) = option_names("NOVA", Call, price("50"), expiry);
+    let mut low = desk.engine.instrument(OLD_CALL).unwrap().clone();
+    (low.symbol, low.name) = (symbol.clone(), name);
+    low.product =
+        Product::Option { underlying: "NOVA".into(), kind: Call, strike: price("50"), expiry };
+    desk.engine.list(low).unwrap();
+    desk.quote(&symbol, "50.01", "50.03");
+    desk.trade(OLD_CALL, Buy, 1);
+    desk.trade(&symbol, Buy, 5);
+    let equity = desk.summary().equity;
+    desk.engine.split("NOVA", 2).unwrap();
+    let account = desk.engine.account(1).unwrap();
+    assert_eq!(account.position_qty("NOVA-15JAN27-50C"), 2);
+    assert_eq!(account.position_qty("NOVA-15JAN27-25C"), 10);
+    assert_eq!(desk.summary().equity, equity);
+}
+
+#[test]
+fn only_splits_that_can_be_exact_are_allowed() {
+    let mut desk = split_desk();
+    for into in [0, 1, 3, 7, 40] {
+        assert!(matches!(desk.engine.split("NOVA", into), Err(Error::Invalid(_))));
+    }
+    assert!(matches!(desk.engine.split(OLD_CALL, 2), Err(Error::NotFound(_))));
+    desk.engine.split("NOVA", 20).unwrap();
+    let again = desk.engine.split("NOVA", 2);
+    assert!(matches!(again, Err(Error::Invalid(_))), "a share would cost 2.50");
+}
+
+#[test]
+fn the_market_goes_on_as_if_nothing_happened() {
+    fastrand::seed(3);
+    let mut desk = full_market("1000000");
+    let (split, start) =
+        (market::next_split("NOVA", desk.engine.date()).unwrap(), desk.summary().equity);
+    assert_eq!((split.date, split.into), (date("2027-01-18"), 2));
+    desk.trade("NOVA", Buy, 100);
+    let mut history = History::default();
+    history.record(&desk.engine);
+    let index = |desk: &Desk| View::of(&desk.engine).index();
+    let (old, old_index) = (history.points("NOVA")[0].price.as_f64(), index(&desk));
+
+    market::split(&mut desk.engine, "NOVA", 4).unwrap();
+    history.record(&desk.engine);
+    let points = history.points("NOVA");
+    assert!((points[0].price.as_f64() - old / 4.0).abs() < 0.001);
+    assert!((points[1].price.as_f64() - old / 4.0).abs() < 0.02);
+    assert!((index(&desk) / old_index - 1.0).abs() < 0.001, "the index does not crash");
+    assert!((desk.summary().equity - start).cents().abs() < 50_00, "only the fee and the gap");
+    let dividend = market::next_dividend(&desk.engine, "NOVA").unwrap();
+    assert_eq!(dividend.amount, money("0.35"));
+    let strikes: BTreeSet<Price> =
+        desk.engine.market().filter_map(|(option, _)| option.strike()).collect();
+    assert!(strikes.contains(&price("46.25")), "{strikes:?}");
+
+    // The planned one comes on top.
+    while desk.engine.date() < split.date {
+        market::next_day(&mut desk.engine).unwrap();
+    }
+    assert_eq!(desk.engine.account(1).unwrap().position_qty("NOVA"), 800);
+    assert_eq!(market::next_split("NOVA", desk.engine.date()).map(|split| split.into), None);
 }
 
 // ---- Swaps ----
@@ -785,6 +955,7 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     let mut journal = desk.engine.take_unsaved();
     for step in 0..800 {
         let before = desk.engine.account(desk.account).unwrap().clone();
+        let mut is_split = false;
         desk.engine.set_time(step);
         let listed: Vec<(Instrument, Quote)> = desk
             .engine
@@ -822,6 +993,18 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
                 let shock = market::Shock { stocks, oil, rates, ..market::Shock::default() };
                 market::shock(&mut desk.engine, &shock);
             }
+            13 if fastrand::u32(0..3) == 0 => {
+                let stocks: Vec<_> =
+                    listed.iter().filter(|(stock, _)| stock.product == Product::Stock).collect();
+                let symbol = &stocks[fastrand::usize(..stocks.len())].0.symbol;
+                let into = SPLITS[fastrand::usize(..SPLITS.len())];
+                let equity = desk.summary().equity;
+                is_split = desk.engine.split(symbol, into).is_ok();
+                assert_eq!(desk.summary().equity, equity, "seed {seed}, step {step}");
+                if is_split {
+                    market::tick(&mut desk.engine);
+                }
+            }
             13..=14 => {
                 for _ in 0..fastrand::u32(1..=5) {
                     market::next_day(&mut desk.engine).unwrap();
@@ -847,8 +1030,9 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
             assert!(position.qty == 0 || desk.engine.is_listed(symbol), "{symbol}");
             assert!(position.qty != 0 || position.cost == Money::ZERO, "{symbol}");
         }
-        // A stopped account only gets smaller. It is still stopped, so this is the same day.
-        if before.stopped.is_some() && summary.account.stopped.is_some() {
+        // A stopped account only gets smaller, unless its shares were split. It is still stopped,
+        // so this is the same day.
+        if !is_split && before.stopped.is_some() && summary.account.stopped.is_some() {
             for (symbol, position) in &summary.account.positions {
                 let (now, was) = (position.qty, before.position_qty(symbol));
                 assert!(now == 0 || now.signum() == was.signum() && now.abs() <= was.abs());
@@ -885,7 +1069,12 @@ fn reports_agree_with_the_orders(desk: &Desk) {
     let mut filled: BTreeMap<u64, u64> = BTreeMap::new();
     for report in &reports {
         let order = report.number(37).unwrap();
-        *filled.entry(order).or_default() += report.number(32).unwrap_or(0);
+        let filled_now = filled.entry(order).or_default();
+        if report.get(378) == Some("0") {
+            let into = report.get(58).unwrap().strip_prefix("each share became ").unwrap();
+            *filled_now *= into.parse::<u64>().unwrap();
+        }
+        *filled_now += report.number(32).unwrap_or(0);
         assert_eq!(report.number(14), filled.get(&order).copied());
         last.insert(order, report);
     }

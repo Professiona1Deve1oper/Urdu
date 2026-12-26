@@ -795,6 +795,7 @@ fn a_spread_order_trades_piece_by_piece() {
 /// Thousands of random actions. After each one the books must balance.
 #[test]
 fn the_books_always_balance() {
+    let mut splits = 0;
     for seed in 0..20 {
         let mut random = fastrand::Rng::with_seed(seed);
         let mut desk = desk_with(cash_only(), 37);
@@ -853,6 +854,15 @@ fn the_books_always_balance() {
                 6 if step % 50 == 0 => {
                     desk.engine.end_day();
                 }
+                6 if step % 50 == 1 && mid >= 100_00 => {
+                    let before = desk.summary();
+                    desk.engine.split("NOVA", 2).unwrap();
+                    let after = desk.summary();
+                    assert_eq!(after.equity, before.equity);
+                    assert!(after.buying_power >= before.buying_power, "seed {seed}, step {step}");
+                    mid /= 2;
+                    splits += 1;
+                }
                 _ => {
                     mid = (mid + random.i64(-150..=150)).clamp(20_00, 300_00);
                     let (bid, ask) = (Price::from_cents(mid - 3), Price::from_cents(mid + 3));
@@ -889,4 +899,5 @@ fn the_books_always_balance() {
         assert_eq!(replayed.account(desk.account), desk.engine.account(desk.account));
         assert!(replayed.orders(desk.account).eq(desk.engine.orders(desk.account)));
     }
+    assert!(splits > 10, "only {splits} splits");
 }

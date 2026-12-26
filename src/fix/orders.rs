@@ -4,8 +4,8 @@ use std::{collections::BTreeSet, str::FromStr};
 
 use super::message::Message;
 use crate::domain::{
-    AccountId, Amendment, Book, Engine, Error, Event, Instrument, Money, Order, OrderId,
-    OrderRequest, Price, Pricing, Qty, Side, Status, TimeInForce,
+    AccountId, Amendment, Book, Engine, Error, Event, Money, Order, OrderId, OrderRequest, Price,
+    Pricing, Qty, Side, Status, TimeInForce,
 };
 
 /// A field that makes a message impossible to understand.
@@ -256,12 +256,15 @@ pub fn reports(
 /// An order as it was after each of its events, because a report describes that moment.
 struct Story<'a> {
     order: &'a Order,
-    instrument: Option<&'a Instrument>,
+    engine: &'a Engine,
     /// The client's reference for the order, or for its latest change.
     name: &'a str,
     /// The reference before that, if the latest event gave a new one.
     replaced: Option<&'a str>,
+    /// An option gets another one when its stock is split.
+    symbol: &'a str,
     qty: Qty,
+    show_qty: Option<Qty>,
     pricing: Pricing,
     /// Kept after the stop was reached.
     stop: Option<Price>,
@@ -276,10 +279,12 @@ impl<'a> Story<'a> {
         let order = engine.order(id).expect("events are only about orders that exist");
         Story {
             order,
-            instrument: engine.instrument(&order.request.symbol),
+            engine,
             name: &order.request.client_order_id,
             replaced: None,
+            symbol: &order.request.symbol,
             qty: order.request.qty,
+            show_qty: order.request.show_qty,
             pricing: order.request.pricing,
             stop: order.request.pricing.stop(),
             status: Status::New,
@@ -292,9 +297,23 @@ impl<'a> Story<'a> {
     fn follow(&mut self, event: &'a Event) -> char {
         self.replaced = None;
         match event {
-            Event::OrderRejected { .. } => {
+            Event::OrderAccepted { request, .. } => {
+                self.start(request);
+                '0'
+            }
+            Event::OrderRejected { request, .. } => {
+                self.start(request);
                 self.status = Status::Rejected;
                 '8'
+            }
+            Event::OrderSplit { into, symbol, pricing, .. } => {
+                let times = Qty::from(*into);
+                self.symbol = symbol;
+                (self.qty, self.filled) = (self.qty * times, self.filled * times);
+                self.show_qty = self.show_qty.map(|show| show * times);
+                let old = self.stop.map(|stop| Price::from_micros(stop.micros() / times as i64));
+                (self.pricing, self.stop) = (*pricing, pricing.stop().or(old));
+                'D'
             }
             Event::OrderAmended { qty, pricing, client_order_id, .. } => {
                 (self.qty, self.pricing) = (*qty, *pricing);
@@ -325,6 +344,13 @@ impl<'a> Story<'a> {
             }
             _ => '0',
         }
+    }
+
+    /// Starts with what the client asked for, which can be different from the order as it is now.
+    fn start(&mut self, request: &'a OrderRequest) {
+        self.symbol = &request.symbol;
+        (self.qty, self.show_qty) = (request.qty, request.show_qty);
+        (self.pricing, self.stop) = (request.pricing, request.pricing.stop());
     }
 
     fn rename(&mut self, name: &'a Option<String>) {
@@ -364,14 +390,14 @@ impl<'a> Story<'a> {
             .with(150, kind)
             .with(39, status_code(self.status))
             .with(1, request.account)
-            .with(55, &request.symbol)
-            .with_some(107, self.instrument.map(|instrument| &instrument.name))
+            .with(55, self.symbol)
+            .with_some(107, self.engine.instrument(self.symbol).map(|instrument| &instrument.name))
             .with(54, if request.side == Side::Buy { 1 } else { 2 })
             .with(38, self.qty)
             .with(40, order_type)
             .with_some(44, limit)
             .with_some(99, stop)
-            .with_some(111, request.show_qty)
+            .with_some(111, self.show_qty)
             .with_some(18, request.wait_only.then_some(6))
             .with(
                 59,
@@ -403,6 +429,9 @@ impl<'a> Story<'a> {
             Event::OrderCanceled { reason, .. } => report.with(58, reason),
             Event::OrderRejected { reason, .. } => report.with(103, 99).with(58, reason),
             Event::OrderExpired { reason, .. } => report.with(58, reason),
+            Event::OrderSplit { into, .. } => {
+                report.with(378, 0).with(58, format!("each share became {into}"))
+            }
             Event::StopMoved { .. } => report.with(378, 3).with(58, "the stop followed the price"),
             _ => report,
         }

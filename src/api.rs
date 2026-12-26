@@ -27,7 +27,9 @@ use crate::{
         Recorded, Repo, RepoId, Side, Status, TimeInForce,
     },
     export,
-    market::{self, BondFigures, Dividend, Point, SharedHistory, Shock, SwapFigures, Theory, View},
+    market::{
+        self, BondFigures, Dividend, Point, SharedHistory, Shock, Split, SwapFigures, Theory, View,
+    },
     performance::{self, Performance},
     pricing::Greeks,
     scenario::{Portfolio, RiskReport},
@@ -54,6 +56,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/health", get(health))
         .route("/api/market", get(whole_market))
         .route("/api/market/shock", post(shock_market))
+        .route("/api/market/split", post(split_stock))
         .route("/api/day/end", post(end_day))
         .route("/api/chart", get(chart))
         .route("/api/book", get(book))
@@ -687,6 +690,10 @@ async fn chart(
                 for recorded in events.iter().filter(|recorded| recorded.at >= since) {
                     if let Event::OrderFilled { qty, price, .. } = recorded.event {
                         let (at, side) = (recorded.at, order.request.side);
+                        // In today's shares, like the prices around it.
+                        let split = engine.split_since(&symbol, recorded.seq);
+                        let qty = qty * Qty::from(split);
+                        let price = Price::from_micros(price.micros() / i64::from(split));
                         trades.push(TradeView { order: order.id, at, side, qty, price });
                     }
                 }
@@ -1015,6 +1022,9 @@ struct InstrumentView {
     /// Bond interest that a buyer pays on top of the price, for one bond.
     accrued: Money,
     next_dividend: Option<Dividend>,
+    next_split: Option<Split>,
+    /// How many shares one of the first shares is now, after all splits.
+    shares: u32,
     /// The price of the latest closing auction, for stocks.
     last_close: Option<Price>,
     /// Model estimates, for options, bonds and swaps.
@@ -1046,7 +1056,9 @@ async fn whole_market(State(desk): State<Desk>) -> ApiResult<Json<MarketView>> {
                         quote: Prices { bid, ask, bid_size, ask_size },
                         accrued: instrument.accrued(engine.date()),
                         last_close: engine.last_close(&instrument.symbol),
-                        next_dividend: market::next_dividend(&instrument.symbol, engine.date()),
+                        next_dividend: market::next_dividend(engine, &instrument.symbol),
+                        next_split: market::next_split(&instrument.symbol, engine.date()),
+                        shares: engine.split_since(&instrument.symbol, 0),
                         volatility,
                         greeks,
                         bond,
@@ -1074,6 +1086,21 @@ async fn shock_market(State(desk): State<Desk>, body: Body<Shock>) -> ApiResult<
     let Json(shock) = body?;
     check_shock(&shock)?;
     desk.call(move |engine| market::shock(engine, &shock)).await?;
+    Ok(Json(json!({ "status": "ok" })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SplitBody {
+    symbol: String,
+    /// How many shares each one becomes.
+    into: u32,
+}
+
+/// Splits a stock now, instead of waiting for a planned split.
+async fn split_stock(State(desk): State<Desk>, body: Body<SplitBody>) -> ApiResult<Response> {
+    let Json(SplitBody { symbol, into }) = body?;
+    desk.call(move |engine| market::split(engine, &symbol, into)).await??;
     Ok(Json(json!({ "status": "ok" })).into_response())
 }
 

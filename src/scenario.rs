@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{
     domain::{AccountId, Date, Engine, Error, Instrument, Money, Product},
-    market::{Shock, View, dividends_between},
+    market::{Shock, View},
     pricing::{self, Greeks},
 };
 
@@ -202,9 +202,7 @@ impl Portfolio {
             // interest counts too, or a passing day would look like a loss.
             let coupons = instrument.coupon_dates(self.view.date, market.date).len() as f64;
             let dividends = match instrument.product {
-                Product::Stock => {
-                    dividends_between(&instrument.symbol, self.view.date, market.date)
-                }
+                Product::Stock => self.view.dividends_until(&instrument.symbol, market.date),
                 _ => 0.0,
             };
             let dollars = |money: Money| money.cents() as f64 / 100.0;

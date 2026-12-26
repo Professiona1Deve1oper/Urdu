@@ -16,7 +16,7 @@ use crate::{
     desk::{Desk, Stopped},
     domain::{
         BOND_MULTIPLIER, CrowdOrder, CurvePoint, Date, Engine, Error, Fee, Instrument, Money,
-        OptionKind, Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER, Side,
+        OptionKind, Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER, Side, option_names,
     },
     pricing::{self, Greeks},
 };
@@ -38,6 +38,9 @@ const DIVIDENDS_PAID: [(&str, i64); 4] = [("ATLS", 42), ("NOVA", 1_40), ("ORBT",
 /// Dividends are paid to whoever held the share before the 10th of these months.
 const DIVIDEND_MONTHS: [u32; 4] = [2, 5, 8, 11];
 const DIVIDEND_DAY: u32 = 10;
+/// Stocks that split on their own: into how many shares, and on which day.
+const SPLIT_DAYS: [(&str, u32, (i32, u32, u32)); 2] =
+    [("NOVA", 2, (2027, 1, 18)), ("ORBT", 4, (2027, 3, 1))];
 /// The stocks that have options, with the distance between strike prices.
 const OPTIONS: [(&str, i64); 2] = [("NOVA", 5), ("QNTM", 5)];
 const CURRENCIES: [(&str, &str, &str, f64); 3] = [
@@ -91,6 +94,8 @@ pub struct View {
     pub curve: Vec<CurvePoint>,
     /// Prices of stocks, currencies and oil.
     spots: BTreeMap<String, f64>,
+    /// How many shares one of the first shares is now, for each stock.
+    shares: BTreeMap<String, u32>,
     /// Added to the volatility of every option.
     extra_volatility: f64,
 }
@@ -164,7 +169,9 @@ impl View {
                 _ => {}
             }
         }
-        View { date, curve, spots, extra_volatility: 0.0 }
+        let shares = STOCKS.iter().map(|(symbol, ..)| (*symbol).to_owned());
+        let shares = shares.map(|symbol| (symbol.clone(), engine.split_since(&symbol, 0)));
+        View { date, curve, spots, shares: shares.collect(), extra_volatility: 0.0 }
     }
 
     pub fn shocked(&self, shock: &Shock) -> View {
@@ -183,7 +190,7 @@ impl View {
         view.extra_volatility += shock.volatility / 100.0;
         view.date = view.date.add_days(shock.days);
         for (symbol, spot) in &mut view.spots {
-            *spot -= dividends_between(symbol, self.date, view.date);
+            *spot -= self.dividends_until(symbol, view.date);
         }
         view
     }
@@ -222,7 +229,7 @@ impl View {
     /// options are priced for. It is a fraction, so 0.5 is a coin toss.
     pub fn chance(&self, symbol: &str, date: Date, test: impl Fn(f64) -> bool) -> f64 {
         let years = self.date.years_until(date).max(0.0);
-        let spot = self.spot(symbol) - dividends_between(symbol, self.date, date);
+        let spot = self.spot(symbol) - self.dividends_until(symbol, date);
         let volatility = volatility(symbol, spot, spot);
         let growth = pricing::rate_at(&self.curve, years) / 100.0 - volatility * volatility / 2.0;
         let (mut passed, mut all) = (0.0, 0.0);
@@ -241,8 +248,23 @@ impl View {
         self.spots.get(symbol).copied().unwrap_or(0.0)
     }
 
+    /// What one share pays until a date.
+    pub fn dividends_until(&self, symbol: &str, date: Date) -> f64 {
+        dividends(symbol, self.date, self.shares(symbol))
+            .take_while(|dividend| dividend.date <= date)
+            .map(|dividend| dividend.amount.cents() as f64 / 100.0)
+            .sum()
+    }
+
+    fn shares(&self, symbol: &str) -> u32 {
+        self.shares.get(symbol).copied().unwrap_or(1)
+    }
+
+    /// The sum of all stock prices. It counts all the shares that one has become, or it would crash
+    /// whenever a stock is split.
     pub fn index(&self) -> f64 {
-        STOCKS.iter().map(|(symbol, ..)| self.spot(symbol)).sum::<f64>() * INDEX_SCALE
+        let whole = |symbol: &str| self.spot(symbol) * f64::from(self.shares(symbol));
+        STOCKS.iter().map(|(symbol, ..)| whole(symbol)).sum::<f64>() * INDEX_SCALE
     }
 
     /// The price without built-up interest, which is how bonds are quoted.
@@ -262,7 +284,7 @@ impl View {
             Product::Option { underlying, kind, strike, expiry } => {
                 // A share is worth less once its dividend is paid, and option holders do not get
                 // that money.
-                let paid = dividends_between(underlying, self.date, *expiry);
+                let paid = self.dividends_until(underlying, *expiry);
                 let (spot, strike) = (self.spot(underlying) - paid, strike.as_f64());
                 let years = self.date.years_until(*expiry).max(0.0);
                 let volatility =
@@ -342,9 +364,10 @@ pub struct Dividend {
     pub amount: Money,
 }
 
-/// All dividends of a stock after a date, soonest first.
-fn dividends(symbol: &str, after: Date) -> impl Iterator<Item = Dividend> + use<> {
-    let amount = DIVIDENDS_PAID.iter().find(|paid| paid.0 == symbol).map(|paid| paid.1);
+/// All dividends of a stock after a date, soonest first. After a split, each share pays less.
+fn dividends(symbol: &str, after: Date, shares: u32) -> impl Iterator<Item = Dividend> + use<> {
+    let paid = DIVIDENDS_PAID.iter().find(|paid| paid.0 == symbol);
+    let amount = paid.map(|paid| paid.1 / i64::from(shares)).filter(|cents| *cents > 0);
     let (year, ..) = after.parts();
     amount.into_iter().flat_map(move |cents| {
         (year..)
@@ -355,23 +378,57 @@ fn dividends(symbol: &str, after: Date) -> impl Iterator<Item = Dividend> + use<
     })
 }
 
-/// What one share pays after `from` and up to `to`.
-pub fn dividends_between(symbol: &str, from: Date, to: Date) -> f64 {
-    dividends(symbol, from)
-        .take_while(|dividend| dividend.date <= to)
-        .map(|dividend| dividend.amount.cents() as f64 / 100.0)
-        .sum()
+pub fn next_dividend(engine: &Engine, symbol: &str) -> Option<Dividend> {
+    dividends(symbol, engine.date(), engine.split_since(symbol, 0)).next()
 }
 
-pub fn next_dividend(symbol: &str, after: Date) -> Option<Dividend> {
-    dividends(symbol, after).next()
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Split {
+    pub date: Date,
+    /// How many shares each one becomes.
+    pub into: u32,
+}
+
+/// The splits that are planned after a date.
+fn splits(after: Date) -> impl Iterator<Item = (&'static str, Split)> {
+    let split = |(symbol, into, (year, month, day))| {
+        (symbol, Split { date: Date::new(year, month, day), into })
+    };
+    SPLIT_DAYS.into_iter().map(split).filter(move |(_, split)| split.date > after)
+}
+
+pub fn next_split(symbol: &str, after: Date) -> Option<Split> {
+    splits(after).filter(|(other, _)| *other == symbol).map(|(_, split)| split).next()
+}
+
+/// Splits a stock now. The value of everything stays the same.
+pub fn split(engine: &mut Engine, symbol: &str, into: u32) -> Result<(), Error> {
+    engine.split(symbol, into)?;
+    let view = View::of(engine);
+    publish(engine, &view);
+    // The new strike prices are closer together.
+    list_products(engine)
+}
+
+/// Does the splits that were planned since `before`.
+fn planned_splits(engine: &mut Engine, before: Date) -> Result<(), Error> {
+    let today = engine.date();
+    for (symbol, planned) in splits(before).filter(|(_, split)| split.date <= today) {
+        // Someone can have split it already, and then it can be too cheap for another one.
+        match split(engine, symbol, planned.into) {
+            Ok(()) | Err(Error::Invalid(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Pays the dividends that fell due since `before`. Each share loses what it paid out.
 fn pay_dividends(engine: &mut Engine, before: Date) -> Result<(), Error> {
     let mut view = View::of(engine);
     for (symbol, _) in DIVIDENDS_PAID {
-        if let Some(due) = next_dividend(symbol, before).filter(|due| due.date <= view.date) {
+        let due = dividends(symbol, before, view.shares(symbol)).next();
+        if let Some(due) = due.filter(|due| due.date <= view.date) {
             engine.pay_dividend(symbol, due.amount)?;
             let spot = view.spots.entry(symbol.to_owned()).or_insert(0.0);
             *spot = (*spot - due.amount.cents() as f64 / 100.0).max(limits(symbol).0);
@@ -508,23 +565,20 @@ fn list_options(
     step: i64,
     expiry: Date,
 ) -> Result<(), Error> {
-    let spot = View::of(engine).spot(underlying);
-    let middle = (spot / step as f64).round() as i64;
+    let view = View::of(engine);
+    let step = step * 1_000_000 / i64::from(view.shares(underlying));
+    let middle = (view.spot(underlying) * 1e6 / step as f64).round() as i64;
     for strike in (middle - 3..=middle + 3).map(|n| n * step).filter(|&strike| strike > 0) {
-        for (kind, letter, name) in [(OptionKind::Call, 'C', "call"), (OptionKind::Put, 'P', "put")]
-        {
+        for kind in [OptionKind::Call, OptionKind::Put] {
+            let strike = Price::from_micros(strike);
+            let (symbol, name) = option_names(underlying, kind, strike, expiry);
             let option = Instrument {
-                symbol: format!("{underlying}-{}-{strike}{letter}", expiry.day_code()),
-                name: format!("{underlying} {strike} {name}, {}", expiry.day_code()),
+                symbol,
+                name,
                 tick: Price::from_cents(1),
                 multiplier: 100,
                 fee: Fee::PerUnit(Money::from_cents(65)),
-                product: Product::Option {
-                    underlying: underlying.into(),
-                    kind,
-                    strike: Price::from_cents(strike * 100),
-                    expiry,
-                },
+                product: Product::Option { underlying: underlying.into(), kind, strike, expiry },
             };
             list(engine, option, None)?;
         }
@@ -689,6 +743,7 @@ fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {
 pub fn next_day(engine: &mut Engine) -> Result<Date, Error> {
     let today = engine.date();
     let date = engine.end_day();
+    planned_splits(engine, today)?;
     pay_dividends(engine, today)?;
     list_products(engine)?;
     overnight(engine);
@@ -744,6 +799,8 @@ const REMEMBERED: usize = 900;
 #[derive(Debug, Default)]
 pub struct History {
     points: HashMap<String, VecDeque<Point>>,
+    /// How many shares one of the first shares was at the latest point.
+    shares: HashMap<String, u32>,
 }
 
 /// Only ever locked on the engine thread, so nothing waits for it.
@@ -761,6 +818,14 @@ impl History {
         self.points.retain(|symbol, _| engine.is_listed(symbol));
         for quote in engine.quotes() {
             let points = self.points.entry(quote.symbol.clone()).or_default();
+            // Old prices are shown as if the stock had always been split.
+            let now = engine.split_since(&quote.symbol, 0);
+            let split = now / self.shares.insert(quote.symbol.clone(), now).unwrap_or(now);
+            if split > 1 {
+                for point in points.iter_mut() {
+                    point.price = Price::from_micros(point.price.micros() / i64::from(split));
+                }
+            }
             points.push_back(Point { at: engine.time(), price: quote.mid() });
             if points.len() > REMEMBERED {
                 points.pop_front();

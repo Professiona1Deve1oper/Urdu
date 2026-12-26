@@ -85,6 +85,21 @@ impl Fee {
     }
 }
 
+/// The symbol and the name of an option.
+pub fn option_names(
+    underlying: &str,
+    kind: OptionKind,
+    strike: Price,
+    expiry: Date,
+) -> (String, String) {
+    let (letter, kind) = match kind {
+        OptionKind::Call => ('C', "call"),
+        OptionKind::Put => ('P', "put"),
+    };
+    let (strike, day) = (strike.as_f64(), expiry.day_code());
+    (format!("{underlying}-{day}-{strike}{letter}"), format!("{underlying} {strike} {kind}, {day}"))
+}
+
 impl Instrument {
     /// What its price depends on: the stock behind an option or future, or else the product itself.
     pub fn root(&self) -> &str {
@@ -105,6 +120,13 @@ impl Instrument {
     pub fn underlying(&self) -> Option<&str> {
         match &self.product {
             Product::Option { underlying, .. } => Some(underlying),
+            _ => None,
+        }
+    }
+
+    pub fn strike(&self) -> Option<Price> {
+        match self.product {
+            Product::Option { strike, .. } => Some(strike),
             _ => None,
         }
     }

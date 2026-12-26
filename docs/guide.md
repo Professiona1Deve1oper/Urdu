@@ -261,7 +261,27 @@ trades had made money, even before fees.
 drop out on the way up, and sellers join. The test `no_other_price_would_trade_more` compares it with
 simply trying every price.
 
-### 15. Break it on purpose
+### 15. A stock split
+
+A company whose shares have become expensive can cut each one into pieces. It is like changing a bill
+for smaller ones: you have more of them, and the same money. For the software it is a day on which
+every number changes at once, and a famous source of mistakes.
+
+1. Buy 100 **NOVA** and 2 of its calls. Place an order to buy 50 more at a limit well below the price.
+2. Write down **Total value**. Below the list of stocks, split NOVA so that 1 becomes 2.
+3. Look at **Positions**, at your open order, and at the chart.
+
+**Look for:** the total value only moved as much as it does every second. The call has a new name,
+because its strike price is part of it. And the chart does not show a crash.
+
+That last one matters more than it seems. The trading bot remembers the last 60 prices. If they were
+not divided too, it would think that the price had halved, and sell everything. The stock index would
+fall as well, and everybody with a future on it would lose money.
+
+**Read:** `split_limit` and `split_stop` in `src/domain/split.rs`. They round in different directions.
+Why? The test `open_orders_go_on_after_a_split_and_never_at_a_worse_price` has the answer.
+
+### 16. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.
@@ -272,6 +292,7 @@ what fails, and undo it with `git checkout src`.
 | In `take_offers` in `engine.rs`, delete the line with `quote.take(*side, qty)` | Sells the same shares to everyone |
 | In `is_past_stop` in `order.rs`, swap `>=` and `<=` | Turns stop orders around |
 | In `update` in `book.rs`, replace `order.priority` with `0` | Lets old orders jump the queue after a change |
+| In `split_stop` in `split.rs`, swap `Round::Up` and `Round::Down` | Lets a split set off stop orders |
 
 The test `the_books_always_balance` makes thousands of random trades and checks after each one that
 no money appeared or disappeared. It found a real mistake while order spreading was being built: the

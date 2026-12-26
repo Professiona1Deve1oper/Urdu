@@ -39,6 +39,16 @@ impl Books {
         line.extend(place);
     }
 
+    /// Takes an order out before its symbol changes.
+    pub fn remove(&mut self, order: &Order) {
+        let side = (order.request.symbol.clone(), order.request.side);
+        if let (Some(place), Some(line)) =
+            (self.places.remove(&order.id), self.sides.get_mut(&side))
+        {
+            line.remove(&place);
+        }
+    }
+
     /// The orders on one side, the first to trade first.
     pub fn line(&self, symbol: &str, side: Side) -> impl Iterator<Item = OrderId> {
         let line = self.sides.get(&(symbol.to_owned(), side));

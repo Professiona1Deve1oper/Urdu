@@ -229,6 +229,43 @@ async fn account_rules_survive_a_restart_and_cover_options() {
 }
 
 #[tokio::test]
+async fn a_split_survives_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let app = start_new(&path).await;
+    let mut order = json!({
+        "account": 1, "client_order_id": "a", "symbol": "ORBT", "side": "buy", "type": "market",
+        "time_in_force": "ioc", "qty": 10
+    });
+    send(&app, "POST", "/api/orders", order.clone()).await;
+    order["client_order_id"] = json!("b");
+    order["type"] = json!("limit");
+    order["limit_price"] = json!("200.00");
+    order["time_in_force"] = json!("gtc");
+    send(&app, "POST", "/api/orders", order).await;
+    let split = json!({ "symbol": "ORBT", "into": 4 });
+    let (status, _) = send(&app, "POST", "/api/market/split", split).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) =
+        send(&app, "POST", "/api/market/split", json!({ "symbol": "ORBT", "into": 3 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let seen = async |app: &Router| {
+        let paths = ["/api/accounts/1", "/api/orders/1", "/api/orders/2", "/api/market"];
+        let mut seen = Vec::new();
+        for path in paths {
+            seen.push(get(app, path).await);
+        }
+        seen
+    };
+    let before = seen(&app).await;
+    assert_eq!(before[0]["positions"][0]["qty"], 40);
+    let order = &before[2];
+    assert_eq!((&order["qty"], &order["limit_price"]), (&json!(40), &json!("50.00")));
+    drop(app);
+    assert_eq!(seen(&start_new(&path).await).await, before);
+}
+
+#[tokio::test]
 async fn the_closing_auction_is_announced_and_held() {
     let folder = tempfile::tempdir().unwrap();
     let app = start_new(&folder.path().join("urdu.db")).await;

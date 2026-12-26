@@ -14,6 +14,7 @@ mod quote;
 mod repo;
 mod risk;
 mod settlement;
+mod split;
 mod statement;
 mod summary;
 
@@ -25,13 +26,14 @@ pub use engine::{Amendment, Engine, Error};
 pub use event::{Event, Recorded};
 pub use instrument::{
     BOND_FACE, BOND_MULTIPLIER, Fee, Instrument, OptionKind, Product, SWAP_MULTIPLIER,
-    SWAP_NOTIONAL,
+    SWAP_NOTIONAL, option_names,
 };
 pub use money::{Money, Price};
 pub use order::{Exit, Order, OrderId, OrderRequest, Pricing, Side, Status, TimeInForce};
 pub use quote::{CurvePoint, Quote, Rates, RepoRate};
 pub use repo::{Direction, Repo, RepoId};
 pub use risk::Rejection;
+pub use split::SPLITS;
 pub use statement::Statement;
 pub use summary::{AccountSummary, PositionSummary};
 

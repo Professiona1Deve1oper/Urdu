@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AccountId, Date, Instrument, Limits, Money, OrderId, OrderRequest, Price, Pricing, Qty, Repo,
-    RepoId, Statement,
+    AccountId, Date, Exit, Instrument, Limits, Money, OrderId, OrderRequest, Price, Pricing, Qty,
+    Repo, RepoId, Statement,
 };
 
 /// Everything that can happen. The journal of these events is the system of record.
@@ -19,6 +19,8 @@ pub enum Event {
     InstrumentDelisted { symbol: String },
     /// The closing price of the day, and how much changed hands in the auction.
     AuctionHeld { symbol: String, price: Price, qty: Qty },
+    /// Each share became `into` shares. Orders and positions have events of their own.
+    StockSplit { symbol: String, into: u32 },
 
     AccountOpened { account: AccountId, name: String, deposit: Money, limits: Limits },
     TradingHalted { account: AccountId, reason: String },
@@ -74,6 +76,9 @@ pub enum Event {
         client_order_id: Option<String>,
     },
     OrderExpired { order: OrderId, reason: String },
+    /// Its stock was split, so quantities were multiplied by `into`. This is how it goes on. An
+    /// order for an option gets a new symbol.
+    OrderSplit { order: OrderId, into: u32, symbol: String, pricing: Pricing, exit: Option<Exit> },
 
     /// Losses came too close to the money set aside, so positions on margin are being closed.
     MarginCalled { account: AccountId, shortfall: Money },
@@ -88,6 +93,9 @@ pub enum Event {
     SwapInterestPaid { account: AccountId, symbol: String, floating_bps: i64, amount: Money },
     /// Negative for a short position, which owes the dividend.
     DividendPaid { account: AccountId, symbol: String, amount: Money },
+    /// The position was multiplied by `into`, and what it cost stayed the same. `to` is the new
+    /// symbol, which is only different for options.
+    PositionSplit { account: AccountId, symbol: String, into: u32, to: String },
 
     RepoOpened { repo: Repo },
     /// `cash` is the change in the account's cash, and `interest` the part of it that is interest.
@@ -104,7 +112,8 @@ impl Event {
             | Event::StopMoved { order, .. }
             | Event::OrderFilled { order, .. }
             | Event::OrderCanceled { order, .. }
-            | Event::OrderExpired { order, .. } => Some(*order),
+            | Event::OrderExpired { order, .. }
+            | Event::OrderSplit { order, .. } => Some(*order),
             _ => None,
         }
     }
@@ -125,6 +134,7 @@ impl Event {
             | Event::CouponPaid { account, .. }
             | Event::SwapInterestPaid { account, .. }
             | Event::DividendPaid { account, .. }
+            | Event::PositionSplit { account, .. }
             | Event::RepoClosed { account, .. } => Some(*account),
             Event::RepoOpened { repo } => Some(repo.account),
             _ => None,
