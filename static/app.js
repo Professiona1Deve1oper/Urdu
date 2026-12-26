@@ -468,11 +468,39 @@ function showBook({ symbol, bids, asks, auction }) {
 }
 
 let alerts = [];
+let shownAlerts;
+let shownHedges;
+const setHedge = (symbol, band) => api('POST', `/accounts/${account}/hedge`, { symbol, band });
+function showHedges(hedges) {
+  const form = $('hedge-form');
+  if (!form.symbol.options.length) form.symbol.replaceChildren(...market.instruments.filter((i) => kindOf(i) === 'stock').map((i) => new Option(i.symbol)));
+  if (JSON.stringify(hedges) === shownHedges) return;
+  shownHedges = JSON.stringify(hedges);
+  $('hedges').replaceChildren(...hedges.map((h) => {
+    const off = button('Turn off', '', () => act(() => setHedge(h.symbol, null)));
+    off.ariaLabel = `Turn off hedging ${h.symbol}`;
+    return el('li', '', h.stopped ? `${h.symbol}: stopped, ${h.stopped}` : `${h.symbol}: trades from ${shares(h.band)} ${h.band === 1 ? 'share' : 'shares'}`, off);
+  }));
+}
+$('hedge-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  $('hedge-message').textContent = '';
+  try {
+    await setHedge(form.symbol.value, Number(form.band.value));
+  } catch (error) {
+    $('hedge-message').textContent = error.message;
+  }
+  await refresh();
+};
 const alertText = (a) => `${a.symbol} ${a.rises ? 'rises' : 'falls'} to ${price(a.symbol, a.price, 4)}`;
 const removeAlert = (a) => act(() => api('POST', `/alerts/${a.id}/remove`));
-function showAlerts(list) {
+function showAlerts(list, hedges) {
+  showHedges(hedges);
   // Drawing them again only when they change keeps the focus on a button, and screen readers calm.
-  if (JSON.stringify(list) === JSON.stringify(alerts)) return;
+  const stopped = hedges.filter((h) => h.stopped);
+  if (JSON.stringify([list, stopped]) === shownAlerts) return;
+  shownAlerts = JSON.stringify([list, stopped]);
   alerts = list;
   $('waiting-alerts').replaceChildren(...alerts.filter((a) => !a.reached_at).map((a) => {
     const remove = button('✕', '', () => removeAlert(a));
@@ -480,8 +508,9 @@ function showAlerts(list) {
     return el('li', '', alertText(a), remove);
   }));
   const reached = alerts.filter((a) => a.reached_at);
-  $('reached').hidden = !reached.length;
-  $('reached').replaceChildren(...reached.map((a) => el('li', '',
+  $('reached').hidden = !reached.length && !stopped.length;
+  $('reached').replaceChildren(...stopped.map((h) => el('li', '', `Hedging ${h.symbol} has stopped: ${h.stopped}`,
+    button('Try again', '', () => act(() => setHedge(h.symbol, h.band))), button('Turn off', '', () => act(() => setHedge(h.symbol, null))))), ...reached.map((a) => el('li', '',
     `${a.symbol} ${a.rises ? 'rose' : 'fell'} to ${price(a.symbol, a.price, 4)} at ${clock(a.reached_at)}`,
     ...(find(a.symbol) ? [button('Show chart', '', () => chartSymbol(a.symbol))] : []),
     button('Dismiss', '', () => removeAlert(a)))));
@@ -604,7 +633,7 @@ function describe({ event: e }) {
     return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
   };
   switch (e.type) {
-    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${e.request.time_in_force !== 'close' ? at(e.request.pricing) : e.request.pricing === 'market' ? 'at the closing price' : `at the close, ${at(e.request.pricing)}`}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}${e.request.show_qty ? `, showing ${shares(e.request.show_qty)} at a time` : ''}${e.request.wait_only ? ', only waiting' : ''}${e.request.block ? `, shared with other accounts as block #${e.request.block}` : ''}`;
+    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : e.request.client_order_id.startsWith('hedge ') ? 'Placed to hedge' : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${e.request.time_in_force !== 'close' ? at(e.request.pricing) : e.request.pricing === 'market' ? 'at the closing price' : `at the close, ${at(e.request.pricing)}`}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}${e.request.show_qty ? `, showing ${shares(e.request.show_qty)} at a time` : ''}${e.request.wait_only ? ', only waiting' : ''}${e.request.block ? `, shared with other accounts as block #${e.request.block}` : ''}`;
     case 'order_rejected': return `Rejected: ${e.reason}`;
     case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
     case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
@@ -634,6 +663,8 @@ function describe({ event: e }) {
     case 'pair_traded': return `Pair #${e.pair} traded: ${e.first} against ${e.second} at a ratio of ${ratioText(e.ratio)}`;
     case 'pair_ended': return `Pair #${e.pair}, ${e.first} against ${e.second}, ended: ${e.reason}`;
     case 'pair_split': return `A stock was split, so pair #${e.pair} goes on with ${shares(e.first_qty)} ${e.first} and ${shares(e.second_qty)} ${e.second}${e.limit ? `, at a ratio of ${ratioText(e.limit)}` : ''}`;
+    case 'hedge_set': return e.band ? `Hedging ${e.symbol} automatically, from ${shares(e.band)} ${e.band === 1 ? 'share' : 'shares'}` : `Hedging ${e.symbol} turned off`;
+    case 'hedge_stopped': return `Hedging ${e.symbol} stopped: ${e.reason}`;
     case 'dividend_paid': return `${e.symbol} ${e.amount[0] === '-' ? 'dividend owed on your short position' : 'paid a dividend'}: ${signed(e.amount)}`;
     case 'repo_opened': return `Repo #${e.repo.id}: ${e.repo.direction === 'borrow' ? 'borrowed' : 'lent'} ${amount(e.repo.cash)} until ${day(e.repo.end)} against ${shares(e.repo.qty)} ${e.repo.symbol}`;
     case 'repo_closed': return `Repo #${e.repo} ended: ${signed(e.cash)}, including ${signed(e.interest)} interest`;
@@ -1232,7 +1263,7 @@ async function refresh() {
     showMarket(latest);
     showBot(bot);
     showAccount(summary);
-    showAlerts(summary.alerts);
+    showAlerts(summary.alerts, summary.hedges);
     showOrders(orders);
     if (extra) extra[1](details);
     if (panel === 'past' && pastOf !== account) lookBack();

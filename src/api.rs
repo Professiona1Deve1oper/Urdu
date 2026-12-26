@@ -23,8 +23,9 @@ use crate::{
     desk::{Desk, Stopped},
     domain::{
         AccountId, Alert, Amendment, Auction, Book, Change, Date, Direction, Engine, Error, Event,
-        Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest, Pair, PairRequest, Period,
-        Price, Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId, Side, Status, TimeInForce,
+        Exit, Hedge, Instrument, Limits, Money, Order, OrderId, OrderRequest, Pair, PairRequest,
+        Period, Price, Pricing, Qty, Quote, Rates, Recorded, Repo, RepoId, Side, Status,
+        TimeInForce,
     },
     explain::{self, Breakdown},
     export,
@@ -81,6 +82,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/days.csv", get(days_file))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
         .route("/api/accounts/{id}/payoff", get(held_payoff))
+        .route("/api/accounts/{id}/hedge", post(set_hedge))
         .route("/api/accounts/{id}/rebalance", post(rebalance))
         .route("/api/accounts/{id}/rebalance/preview", post(plan_rebalance))
         .route("/api/alerts", post(set_alert))
@@ -252,6 +254,7 @@ struct AccountView {
     limits: Limits,
     positions: Vec<PositionView>,
     alerts: Vec<Alert>,
+    hedges: Vec<Hedge>,
 }
 
 #[derive(Serialize)]
@@ -288,6 +291,7 @@ impl AccountView {
             name: account.name,
             halted: account.halted,
             alerts: engine.alerts(id).cloned().collect(),
+            hedges: engine.hedges(Some(id)).cloned().collect(),
             stopped_for: account.stopped.as_ref().map(|stop| stop.period),
             stopped: account.stopped.map(|stop| stop.reason),
             profit_today: engine.profit_this(Period::Day, id)?,
@@ -397,6 +401,31 @@ async fn set_loss_limit(
         })
         .await??;
     Ok(Json(summary))
+}
+
+// ---- Hedging ----
+
+/// No band turns it off.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetHedge {
+    symbol: String,
+    band: Option<Qty>,
+}
+
+async fn set_hedge(
+    State(desk): State<Desk>,
+    id: Id,
+    body: Body<SetHedge>,
+) -> ApiResult<Json<Vec<Hedge>>> {
+    let (Path(id), Json(SetHedge { symbol, band })) = (id?, body?);
+    let hedges = desk
+        .call(move |engine| {
+            engine.set_hedge(id, &symbol, band)?;
+            Ok::<_, Error>(engine.hedges(Some(id)).cloned().collect())
+        })
+        .await??;
+    Ok(Json(hedges))
 }
 
 // ---- Alerts ----

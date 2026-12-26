@@ -10,6 +10,7 @@
 //! * [`strategy`] shows what options and shares earn together.
 //! * [`explain`] tells where a day's profit came from.
 //! * [`export`] writes files for spreadsheets.
+//! * [`hedge`] keeps accounts independent of a stock.
 //! * [`bot`] is an optional trading bot with an account of its own.
 //! * [`api`] is the HTTP interface, for the trading screen and simple programs.
 //! * [`fix`] is the interface for trading programs, in the format that banks and brokers use.
@@ -21,6 +22,7 @@ pub mod domain;
 pub mod explain;
 pub mod export;
 pub mod fix;
+pub mod hedge;
 pub mod journal;
 pub mod market;
 pub mod past;

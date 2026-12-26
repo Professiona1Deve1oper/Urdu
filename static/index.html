@@ -346,6 +346,17 @@
         <p class="note-line quiet">Estimated from 1,000 made-up nights. Prices jump by about as much as real ones do.</p>
         <h3>Exposure to each stock</h3>
         <div class="scroll" id="exposures"></div>
+        <form id="hedge-form" class="chain">
+          <span>Keep</span>
+          <select name="symbol" aria-label="Stock"></select>
+          <span>at zero: trade shares once it moves like</span>
+          <input name="band" type="number" min="1" max="100000" step="1" value="10" required aria-label="Shares" style="width:80px">
+          <span>or more</span>
+          <button>Hedge automatically</button>
+          <span id="hedge-message" class="down" role="status"></span>
+        </form>
+        <ul id="hedges" class="alerts" style="padding:0 14px" aria-label="Automatic hedges"></ul>
+        <p class="note-line quiet">This also sells shares that you hold, because they depend on the stock as well.</p>
         <div class="split">
           <div><h3>If one thing moves</h3><div class="scroll" id="sensitivities"></div></div>
           <div><h3>On a bad (or very good) day</h3><div class="scroll" id="stresses"></div></div>

@@ -135,7 +135,7 @@ impl Portfolio {
         cents(self.value(&self.view.shocked(shock)) - self.value(&self.view))
     }
 
-    fn exposures(&self) -> Vec<Exposure> {
+    pub fn exposures(&self) -> Vec<Exposure> {
         let mut list: BTreeMap<&str, Exposure> = BTreeMap::new();
         for (instrument, qty) in &self.positions {
             let symbol = match &instrument.product {

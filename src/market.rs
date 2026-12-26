@@ -18,6 +18,7 @@ use crate::{
         BOND_MULTIPLIER, CrowdOrder, CurvePoint, Date, Engine, Error, Fee, Instrument, Money,
         OptionKind, Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER, Side, option_names,
     },
+    hedge,
     pricing::{self, Greeks},
 };
 
@@ -768,6 +769,7 @@ fn publish(engine: &mut Engine, view: &View) {
     engine.enforce_margin();
     engine.enforce_loss_limits();
     engine.trade_pairs();
+    hedge::run(engine);
 }
 
 fn with_repo_rates(curve: Vec<CurvePoint>) -> Rates {

@@ -1,6 +1,7 @@
 mod account;
 mod alert;
 mod auction;
+mod autohedge;
 mod block;
 mod book;
 mod date;
@@ -24,6 +25,7 @@ mod summary;
 pub use account::{Account, Limits, Period, Position, Stop};
 pub use alert::{Alert, AlertId};
 pub use auction::{Auction, CrowdOrder};
+pub use autohedge::Hedge;
 pub use book::{Book, Level};
 pub use date::Date;
 pub use engine::{Amendment, Engine, Error};

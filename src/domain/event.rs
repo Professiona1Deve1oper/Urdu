@@ -142,6 +142,12 @@ pub enum Event {
         limit: Option<Ratio>,
     },
 
+    /// Shares are traded automatically to keep the account independent of a stock, as soon as it
+    /// depends on it like `band` shares do. No band means that this ends.
+    HedgeSet { account: AccountId, symbol: String, band: Option<Qty> },
+    /// An order for it was not allowed.
+    HedgeStopped { account: AccountId, symbol: String, reason: String },
+
     RepoOpened { repo: Repo },
     /// `cash` is the change in the account's cash, and `interest` the part of it that is interest.
     RepoClosed { account: AccountId, repo: RepoId, cash: Money, interest: Money },
@@ -187,6 +193,8 @@ impl Event {
             | Event::PairTraded { account, .. }
             | Event::PairEnded { account, .. }
             | Event::PairSplit { account, .. }
+            | Event::HedgeSet { account, .. }
+            | Event::HedgeStopped { account, .. }
             | Event::RepoClosed { account, .. } => Some(*account),
             Event::PairPlaced { request, .. } => Some(request.account),
             Event::RepoOpened { repo } => Some(repo.account),

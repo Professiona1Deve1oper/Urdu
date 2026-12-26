@@ -79,6 +79,12 @@ stock market crash. For each stock it adds up your shares and options into one n
 fills in the order that would hedge them. You can estimate a scenario of your own, or really make it
 happen. It also plays through 1,000 possible nights to show how much you could lose by tomorrow (value at risk).
 
+**Automatic hedging.** For a stock of your choice, the app can keep your account independent of its price.
+Whenever your shares and options together gain and lose like more shares than you allow, it buys or sells
+shares to bring that back to zero. These orders pass the same checks as yours. If one is not allowed, for
+example because trading is halted, hedging that stock stops and a message says why. Holding ten NOVA calls
+for ten days, hedging made the result vary about nine times less in simulations, for about 130 in fees.
+
 ## The rules
 
 **Orders.** There are five types:
@@ -261,6 +267,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
 | `POST /api/blocks` | One order for several accounts: like an order, but with `"shares": [{"account": 1, "qty": 100}, ...]` |
+| `POST /api/accounts/{id}/hedge` | Keep the account independent of a stock: `{"symbol": "NOVA", "band": 10}` trades once it gains and loses like 10 shares or more. `null` turns it off |
 | `POST /api/accounts/{id}/rebalance` | Bring stocks to a part of the account's value, in whole percent: `{"client_order_id": "r1", "targets": {"NOVA": 20, "ATLS": 0}}`. Stocks you leave out stay as they are |
 | `POST /api/accounts/{id}/rebalance/preview` | What that would buy and sell, for a list of `targets` |
 | `POST /api/pairs` | Buy one stock and sell another: `{"account": 1, "client_order_id": "p1", "side": "buy", "first": "NOVA", "first_qty": 100, "second": "ATLS", "second_qty": 222, "limit": "2.21"}`. Without `limit` it trades at once or not at all |
@@ -351,7 +358,8 @@ the settings to connect with:
   `src/domain/pair.rs` trades one stock against another, `src/domain/rebalance.rs` divides the money, and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
-  options earn, `src/performance.rs` looks back at each day, `src/past.rs` at each event, `src/explain.rs` says where profits came from, and `src/export.rs` writes the files for
+  options earn, `src/performance.rs` looks back at each day, `src/past.rs` at each event, `src/explain.rs` says where profits came from,
+  `src/hedge.rs` hedges automatically, and `src/export.rs` writes the files for
   spreadsheets. `src/api.rs` is the HTTP interface, and the trading screen is in `static`.
 
 ## Tests

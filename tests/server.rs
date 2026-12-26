@@ -294,6 +294,31 @@ async fn a_profit_is_broken_down_over_http() {
 }
 
 #[tokio::test]
+async fn a_hedge_goes_on_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("urdu.db");
+    let app = start_new(&path).await;
+    let hedge = json!({ "symbol": "NOVA", "band": 5 });
+    let (status, hedges) = send(&app, "POST", "/api/accounts/1/hedge", hedge).await;
+    assert_eq!((status, &hedges[0]["band"]), (StatusCode::OK, &json!(5)));
+    drop(app);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let app = start(&path);
+    assert_eq!(get(&app, "/api/accounts/1").await["hedges"], hedges);
+    let order = json!({
+        "account": 1, "client_order_id": "a", "symbol": "NOVA", "side": "buy", "type": "market", "qty": 9
+    });
+    send(&app, "POST", "/api/orders", order).await;
+    send(&app, "POST", "/api/market/shock", json!({ "stocks": 1 })).await;
+    let orders = get(&app, "/api/orders?account=1").await;
+    assert_eq!((&orders[0]["side"], &orders[0]["qty"]), (&json!("sell"), &json!(9)));
+    let off = json!({ "symbol": "NOVA", "band": null });
+    let (_, hedges) = send(&app, "POST", "/api/accounts/1/hedge", off).await;
+    assert_eq!(hedges, json!([]));
+}
+
+#[tokio::test]
 async fn an_account_is_rebalanced_over_http() {
     let folder = tempfile::tempdir().unwrap();
     let app = start_new(&folder.path().join("urdu.db")).await;

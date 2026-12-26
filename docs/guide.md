@@ -120,11 +120,17 @@ every day. If losses eat too much of the margin, the system sells for you. That 
 4. Buy 5 NOVA calls, open **Risk**, and press the button under **Exposure to each stock** to hedge
    them. Now "Stocks up 1%" barely changes your profit. That is how option traders remove the risk of
    the stock itself.
+5. Set stocks to 5 and press **Make it happen**. The button wants to sell more shares, because calls act
+   like more shares the higher the stock is. Under the table, press **Hedge automatically** for NOVA, and
+   the app does this by itself from now on.
+6. End a few days and open **Where the profit came from** in the performance tab. NOVA and time are now
+   the two sides of one bet: large moves up *or* down earn you money, and every day costs you some.
 
 **Look for:** the grey line (profit today) moves towards the blue one as time passes. Options lose
 value every day, so buyers pay for time and sellers earn it.
 
-**Read:** `src/strategy.rs`, and `src/domain/hedges.rs` for why the condor needs so little margin.
+**Read:** `src/strategy.rs`, `src/hedge.rs`, and `src/domain/hedges.rs` for why the condor needs so little
+margin.
 
 ### 9. How bad could it get?
 

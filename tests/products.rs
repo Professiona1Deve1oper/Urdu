@@ -384,6 +384,85 @@ fn the_market_goes_on_as_if_nothing_happened() {
     assert_eq!(market::next_split("NOVA", desk.engine.date()).map(|split| split.into), None);
 }
 
+// ---- Automatic hedging ----
+
+/// What the account depends on a stock, in shares.
+fn exposure(desk: &Desk, symbol: &str) -> f64 {
+    let exposures = Portfolio::of(&desk.engine, desk.account).unwrap().exposures();
+    exposures.iter().find(|exposure| exposure.symbol == symbol).map_or(0.0, |e| e.shares)
+}
+
+fn with_nova_calls(deposit: &str) -> Desk {
+    let mut desk = full_market(deposit);
+    let last = |instrument: &&Instrument| {
+        matches!(&instrument.product, Product::Option { underlying, kind: Call, .. }
+            if underlying == "NOVA")
+    };
+    let calls = desk.engine.market().map(|(instrument, _)| instrument).filter(last);
+    let call = calls.last().unwrap().symbol.clone();
+    assert_eq!(desk.place(&call, Buy, 10, Pricing::Market).status, Status::Filled);
+    desk
+}
+
+#[test]
+fn a_hedged_account_hardly_depends_on_the_stock() {
+    fastrand::seed(5);
+    let mut desk = with_nova_calls("1000000");
+    assert!(exposure(&desk, "NOVA") > 100.0);
+    desk.engine.set_hedge(1, "NOVA", Some(10)).unwrap();
+    for step in 0..400 {
+        if step % 50 == 49 {
+            market::next_day(&mut desk.engine).unwrap();
+        }
+        market::tick(&mut desk.engine);
+        // The market does not always offer enough for all of it at once.
+        if step % 50 > 10 {
+            assert!(exposure(&desk, "NOVA").abs() < 10.5, "step {step}");
+        }
+    }
+    assert!(desk.summary().account.position_qty("NOVA") < 0);
+    let orders = desk.engine.orders(1).len();
+    assert!((3..200).contains(&orders), "{orders}");
+
+    // Without options, there is nothing left to hedge, and the shares are bought back.
+    desk.engine.set_hedge(1, "ATLS", Some(1)).unwrap();
+    desk.place("ATLS", Buy, 20, Pricing::Market);
+    market::tick(&mut desk.engine);
+    assert_eq!(desk.summary().account.position_qty("ATLS"), 0);
+    desk.engine.set_hedge(1, "NOVA", None).unwrap();
+    assert_eq!(desk.engine.set_hedge(1, "NOVA", None), Err(Error::NotFound("hedge")));
+    let now = desk.engine.orders(1).len();
+    market::shock(&mut desk.engine, &market::Shock { stocks: 9.0, ..market::Shock::default() });
+    assert_eq!(desk.engine.orders(1).len(), now);
+}
+
+#[test]
+fn a_hedge_that_is_not_allowed_stops_and_says_so() {
+    let mut desk = with_nova_calls("1000000");
+    for (symbol, band) in [("NOVA", 0), ("NONE", 5), ("EURUSD", 5)] {
+        assert!(desk.engine.set_hedge(1, symbol, Some(band)).is_err());
+    }
+    desk.engine.set_hedge(1, "NOVA", Some(10)).unwrap();
+    desk.engine.halt(1, "").unwrap();
+    let orders = desk.engine.orders(1).len();
+    (0..5).for_each(|_| market::tick(&mut desk.engine));
+    let hedge = desk.engine.hedge(1, "NOVA").unwrap();
+    assert!(hedge.stopped.as_ref().unwrap().contains("halted"), "{hedge:?}");
+    assert_eq!(desk.engine.orders(1).len(), orders);
+    // It does not start again by itself.
+    desk.engine.resume(1).unwrap();
+    market::tick(&mut desk.engine);
+    assert_eq!(desk.engine.orders(1).len(), orders);
+    desk.engine.set_hedge(1, "NOVA", Some(10)).unwrap();
+    market::tick(&mut desk.engine);
+    assert_eq!(desk.engine.orders(1).len(), orders + 1);
+
+    market::split(&mut desk.engine, "NOVA", 2).unwrap();
+    assert_eq!(desk.engine.hedge(1, "NOVA").unwrap().band, 20);
+    let replayed = Engine::replay(desk.engine.take_unsaved());
+    assert!(replayed.hedges(None).eq(desk.engine.hedges(None)));
+}
+
 // ---- Where profits come from ----
 
 fn part(breakdown: &Breakdown, cause: Cause, symbol: Option<&str>) -> f64 {
@@ -1405,6 +1484,9 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     if seed % 4 >= 2 {
         desk.engine.set_loss_limit(desk.account, Period::Week, Some(money("7000"))).unwrap();
     }
+    if seed % 3 == 2 {
+        desk.engine.set_hedge(desk.account, "NOVA", Some(40)).unwrap();
+    }
     let mut journal = desk.engine.take_unsaved();
     for step in 0..800 {
         let before = desk.engine.account(desk.account).unwrap().clone();
@@ -1513,6 +1595,7 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     assert!(replayed.repos(desk.account).eq(desk.engine.repos(desk.account)));
     assert!(replayed.alerts(desk.account).eq(desk.engine.alerts(desk.account)));
     check_breakdowns(&desk.engine, desk.account);
+    assert!(replayed.hedges(None).eq(desk.engine.hedges(None)));
     assert!(replayed.pairs(desk.account).eq(desk.engine.pairs(desk.account)));
     for pair in desk.engine.pairs(desk.account) {
         assert_eq!(pair.orders.len(), if pair.status == PairStatus::Traded { 2 } else { 0 });

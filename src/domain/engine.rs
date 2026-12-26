@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use thiserror::Error;
 
 use super::{
-    Account, AccountId, Alert, AlertId, Date, Event, Exit, Instrument, Limits, MarketClose, Money,
-    Order, OrderId, OrderRequest, Pair, PairId, PairStatus, Period, Position, Price, Pricing,
-    Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side, Statement, Status, Stop,
-    TimeInForce,
+    Account, AccountId, Alert, AlertId, Date, Event, Exit, Hedge, Instrument, Limits, MarketClose,
+    Money, Order, OrderId, OrderRequest, Pair, PairId, PairStatus, Period, Position, Price,
+    Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side, Statement,
+    Status, Stop, TimeInForce,
     auction::CrowdOrder,
     book::{Books, How, Offer},
     margin::{Pending, Terms},
@@ -77,6 +77,7 @@ pub struct Engine {
     pub(super) watched: HashMap<String, BTreeSet<AlertId>>,
     pub(super) pairs: BTreeMap<PairId, Pair>,
     pub(super) waiting_pairs: BTreeSet<PairId>,
+    pub(super) hedges: BTreeMap<(AccountId, String), Hedge>,
     pub(super) rates: Rates,
     pub(super) orders: BTreeMap<OrderId, Order>,
     history: HashMap<OrderId, Vec<Recorded>>,
@@ -1118,6 +1119,9 @@ impl Engine {
                 if let Some((_, close)) = self.closes.get_mut(symbol) {
                     *close = split::exact(*close, *into);
                 }
+                for hedge in self.hedges.values_mut().filter(|hedge| hedge.symbol == *symbol) {
+                    hedge.band *= Qty::from(*into);
+                }
             }
             Event::OrderSplit { order: id, into, symbol, pricing, exit } => {
                 let order = self.orders.get_mut(id).expect(UNKNOWN);
@@ -1346,6 +1350,22 @@ impl Engine {
                 let request = &mut self.pairs.get_mut(id).expect(UNKNOWN).request;
                 (request.first_qty, request.second_qty) = (*first_qty, *second_qty);
                 request.limit = *limit;
+            }
+            Event::HedgeSet { account, symbol, band } => {
+                let key = (*account, symbol.clone());
+                match *band {
+                    Some(band) => {
+                        let (account, symbol) = key.clone();
+                        self.hedges.insert(key, Hedge { account, symbol, band, stopped: None });
+                    }
+                    None => {
+                        self.hedges.remove(&key);
+                    }
+                }
+            }
+            Event::HedgeStopped { account, symbol, reason } => {
+                let hedge = self.hedges.get_mut(&(*account, symbol.clone())).expect(UNKNOWN);
+                hedge.stopped = Some(reason.clone());
             }
             Event::RepoOpened { repo } => {
                 self.repo_count += 1;
