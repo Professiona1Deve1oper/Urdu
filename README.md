@@ -44,6 +44,11 @@ The share price drops by the same amount. If you sold the share short, you owe t
 Two of them also split their shares: NOVA into 2 on 18 January, and ORBT into 4 on 1 March 2027. You
 can split any stock yourself, below the list of stocks.
 
+**Company results.** Every company reports its results four times a year, before trading starts, and its stock
+jumps up or down. The list of stocks shows the next date. Options that end after a report cost extra because
+of it, and lose the extra part as soon as the results are out. Of the calls bought the evening before, about
+3 in 10 lost money in simulations even though the stock went up.
+
 **Options.** They can only be used at expiry, and pay the difference in cash. Prices come from the
 Black-Scholes model. The option chain shows how each price reacts: delta is the change when the stock
 gains 1.00, and "a day costs" is what one contract loses as a day passes.
@@ -88,7 +93,7 @@ happen. It also plays through 1,000 possible nights to show how much you could l
 Whenever your shares and options together gain and lose like more shares than you allow, it buys or sells
 shares to bring that back to zero. These orders pass the same checks as yours. If one is not allowed, for
 example because trading is halted, hedging that stock stops and a message says why. Holding ten NOVA calls
-for ten days, hedging made the result vary about five times less in simulations, for about 130 in fees. Most of
+for ten days, hedging made the result vary at least five times less in simulations, for about 130 in fees. Most of
 what is left comes from changes in volatility, which shares cannot hedge.
 
 ## The rules
@@ -282,7 +287,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `POST /api/strategies/preview` | Profit at every price for a list of `legs` |
 | `GET /api/accounts/{id}/payoff?underlying=NOVA` | The same for what the account holds |
 | `GET /api/repos?account=1`, `POST /api/repos` | List or agree repos |
-| `GET /api/market` | The date, the yield curve and every product with its prices |
+| `GET /api/market` | The date, the yield curve and every product with its prices, and the next dividend, split and results of each stock |
 | `GET /api/market/volatility/NOVA` | How much a stock is expected to move, in percent a year: now, usually, and at the end of each day |
 | `POST /api/market/split` | Split a stock now, with `symbol` and `into` |
 | `POST /api/market/shock` | Really move the market, with the same body as a scenario |

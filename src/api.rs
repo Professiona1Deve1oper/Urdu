@@ -30,7 +30,8 @@ use crate::{
     explain::{self, Breakdown},
     export,
     market::{
-        self, BondFigures, Dividend, Point, SharedHistory, Shock, Split, SwapFigures, Theory, View,
+        self, BondFigures, Dividend, Point, Report, SharedHistory, Shock, Split, SwapFigures,
+        Theory, View,
     },
     past::{self, Replays},
     performance::{self, Performance},
@@ -1355,6 +1356,8 @@ struct InstrumentView {
     accrued: Money,
     next_dividend: Option<Dividend>,
     next_split: Option<Split>,
+    /// When the company reports its results next, for stocks.
+    next_report: Option<Report>,
     /// How many shares one of the first shares is now, after all splits.
     shares: u32,
     /// The price of the latest closing auction, for stocks.
@@ -1390,6 +1393,7 @@ async fn whole_market(State(desk): State<Desk>) -> ApiResult<Json<MarketView>> {
                         last_close: engine.last_close(&instrument.symbol),
                         next_dividend: market::next_dividend(engine, &instrument.symbol),
                         next_split: market::next_split(&instrument.symbol, engine.date()),
+                        next_report: market::next_report(&instrument.symbol, engine.date()),
                         shares: engine.split_since(&instrument.symbol, 0),
                         volatility,
                         greeks,

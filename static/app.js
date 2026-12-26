@@ -167,10 +167,11 @@ function showProducts() {
   const quotes = (i) => [cell(pick(i, 'sell'), 'n'), cell(pick(i, 'buy'), 'n')];
   const sizes = (i) => cell(`${shares(i.bid_size)} / ${shares(i.ask_size)}`, 'n quiet');
   // The next split or dividend, whichever is first.
-  const comingUp = ({ next_split: split, next_dividend: dividend }) => {
-    if (split && !(dividend?.date <= split.date)) return `Split into ${split.into} on ${day(split.date)}`;
-    return dividend ? `Pays ${dividend.amount} on ${day(dividend.date)}` : 'Nothing';
-  };
+  const comingUp = ({ next_split: split, next_dividend: dividend, next_report: report }) => [
+    split && [split.date, `Split into ${split.into} on ${day(split.date)}`],
+    report && [report.date, `Reports results on ${day(report.date)}`],
+    dividend && [dividend.date, `Pays ${dividend.amount} on ${day(dividend.date)}`],
+  ].filter(Boolean).sort(([a], [b]) => a.localeCompare(b))[0]?.[1] ?? 'Nothing';
   const change = (i) => {
     const moved = i.last_close && ((Number(i.bid) + Number(i.ask)) / 2 / i.last_close - 1) * 100;
     const node = cell(moved ? `${moved > 0 ? '+' : ''}${moved.toFixed(2)}%` : '–', `n ${moved ? (moved > 0 ? 'up' : 'down') : 'quiet'}`);
@@ -215,6 +216,11 @@ function showChain() {
   const headings = ['A day costs', 'Delta', 'Volatility', 'Bid', 'Ask', 'Strike', 'Bid', 'Ask', 'Delta', 'Volatility', 'A day costs'];
   show('market', el('table', '', el('thead', '', el('tr', '', wide('Calls', 5), el('th', ''), wide('Puts', 5)),
     el('tr', '', ...headings.map((h) => el('th', h === 'Strike' ? 'group' : 'n', h)))), el('tbody', '', ...rows)));
+  const report = stock.next_report;
+  const inPrice = report?.date <= expiry;
+  $('report').textContent = report ? `${underlying} reports its results before trading starts on ${day(report.date)}. That typically moves it ${report.typical_move}% up or down. ${inPrice
+    ? 'The options above cost extra for that, and lose the extra part at once when the results are out, so you can guess the direction right and still lose.'
+    : 'The options above end before that, so it is not in their price.'}` : '';
   showVolatility(underlying).catch(console.error);
   const points = list.filter((i) => i.product.kind === 'call')
     .map((i) => ({ x: Number(i.product.strike), y: i.volatility, text: i.volatility.toFixed(1) + '%' })).sort((a, b) => a.x - b.x);
@@ -230,7 +236,7 @@ async function showVolatility(symbol) {
   $('volatile-stock').textContent = symbol;
   const night = now / Math.sqrt(252);
   const level = Math.abs(now / usual - 1) < 0.03 ? 'about as usual' : `${now > usual ? 'more' : 'less'} than the usual ${usual.toFixed(0)}%`;
-  $('volatility-now').textContent = `Volatility is ${now.toFixed(1)}% a year, ${level}. On two of three days, that means a move of less than ${night.toFixed(1)}%. The higher it is, the more all options cost.`;
+  $('volatility-now').textContent = `Apart from results, volatility is ${now.toFixed(1)}% a year, ${level}. On two of three days, that means a move of less than ${night.toFixed(1)}%. The higher it is, the more all options cost.`;
   const points = [...evenings, { date: market.date, volatility: now }].slice(-60).map((e) => ({ x: new Date(e.date + 'T12:00').getTime(), y: e.volatility, text: e.volatility.toFixed(1) + '%' }));
   $('volatility-days').hidden = points.length < 2;
   if (points.length < 2) return;
@@ -1089,6 +1095,7 @@ const percentText = (number) => (number > 0 ? '+' : '') + number.toFixed(2) + '%
 const total = (label, text, className = '') => el('div', '', el('dt', '', label), el('dd', className, text));
 const CAUSES = {
   stock: (p) => [`${p.symbol} moved`, 'The stock, and options and futures that depend on it'],
+  report: (p) => [`${p.symbol} reported`, 'With the results out, its options lose what they cost extra. The jump itself is counted as the stock moving'],
   volatility: (p) => [`${p.symbol} volatility`, 'People expect it to move more or less than before, which changes what options cost'],
   currency: (p) => [`${p.symbol} moved`, 'The exchange rate'],
   oil: () => ['Oil moved', 'Futures on oil'],

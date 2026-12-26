@@ -4,7 +4,7 @@
 //! them, so that bonds fall when rates rise and options follow their stocks.
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -39,6 +39,17 @@ const DIVIDENDS_PAID: [(&str, i64); 4] = [("ATLS", 42), ("NOVA", 1_40), ("ORBT",
 /// Dividends are paid to whoever held the share before the 10th of these months.
 const DIVIDEND_MONTHS: [u32; 4] = [2, 5, 8, 11];
 const DIVIDEND_DAY: u32 = 10;
+/// The day on which each company reports its results, in every month of `REPORT_MONTHS`, and how
+/// far that typically moves its stock, in percent.
+const REPORTS: [(&str, u32, f64); 6] = [
+    ("ATLS", 20, 4.0),
+    ("HELX", 28, 10.0),
+    ("NOVA", 26, 6.0),
+    ("ORBT", 27, 7.0),
+    ("QNTM", 12, 9.0),
+    ("VRDE", 21, 4.0),
+];
+const REPORT_MONTHS: [u32; 4] = [1, 4, 7, 10];
 /// Stocks that split on their own: into how many shares, and on which day.
 const SPLIT_DAYS: [(&str, u32, (i32, u32, u32)); 2] =
     [("NOVA", 2, (2027, 1, 18)), ("ORBT", 4, (2027, 3, 1))];
@@ -104,6 +115,8 @@ pub struct View {
     shares: BTreeMap<String, u32>,
     /// How much each stock is expected to move, in percent a year.
     volatility: BTreeMap<String, f64>,
+    /// Stocks whose results of today are priced as if they were still to come.
+    awaited: BTreeSet<String>,
 }
 
 /// A sudden change in the market. Moves are in percent and rates in basis points.
@@ -202,7 +215,14 @@ impl View {
         let shares = STOCKS.iter().map(|(symbol, ..)| ((*symbol).to_owned(), shares_of(symbol)));
         let mut levels = usual_volatility();
         levels.extend(volatility.clone());
-        View { date, curve, spots, shares: shares.collect(), volatility: levels }
+        View {
+            date,
+            curve,
+            spots,
+            shares: shares.collect(),
+            volatility: levels,
+            awaited: BTreeSet::new(),
+        }
     }
 
     pub fn shocked(&self, shock: &Shock) -> View {
@@ -232,6 +252,7 @@ impl View {
     /// do in a day.
     pub fn after_a_night(&self, random: &mut fastrand::Rng) -> View {
         let mut view = self.clone();
+        view.awaited.clear();
         let day = 252.0_f64.sqrt();
         let mood = normal_draw(random);
         for (symbol, spot) in &mut view.spots {
@@ -247,7 +268,14 @@ impl View {
                 None => 0.08 / day * own,
             };
             let (low, high) = limits(symbol);
-            *spot = (*spot * step.exp()).clamp(low, high);
+            // Results come out before trading starts, and nobody knows them in advance.
+            let news = match reports(symbol, self.date.add_days(-1)).next() {
+                Some(report) if report.date == self.date => {
+                    report.typical_move / 100.0 * normal_draw(random)
+                }
+                _ => 0.0,
+            };
+            *spot = (*spot * (step + news).exp()).clamp(low, high);
             if let Some(level) = view.volatility.get_mut(symbol) {
                 move_volatility(symbol, level, step, normal_draw(random) * 0.04, 0.05);
             }
@@ -274,6 +302,25 @@ impl View {
     /// How much a stock is expected to move, in percent a year.
     pub fn volatility(&self, symbol: &str) -> f64 {
         self.volatility.get(symbol).copied().unwrap_or(30.0)
+    }
+
+    /// How much a stock is expected to move until a date, in percent a year. Companies report their
+    /// results on some of the days in between, which adds to it.
+    fn volatility_until(&self, symbol: &str, date: Date) -> f64 {
+        let level = self.volatility(symbol);
+        let years = self.date.years_until(date);
+        if years <= 0.0 {
+            return level;
+        }
+        let since = if self.awaited.contains(symbol) { self.date.add_days(-1) } else { self.date };
+        let jumps = reports(symbol, since).take_while(|report| report.date <= date);
+        let extra: f64 = jumps.map(|report| report.typical_move * report.typical_move).sum();
+        (level * level + extra / years).sqrt()
+    }
+
+    /// The same market, but with the results of today still to come for some stocks.
+    pub fn awaiting(&self, symbols: BTreeSet<String>) -> View {
+        View { awaited: symbols, ..self.clone() }
     }
 
     pub fn with_volatility(&self, symbol: &str, level: f64) -> View {
@@ -303,7 +350,7 @@ impl View {
     pub fn chance(&self, symbol: &str, date: Date, test: impl Fn(f64) -> bool) -> f64 {
         let years = self.date.years_until(date).max(0.0);
         let spot = self.spot(symbol) - self.dividends_until(symbol, date);
-        let volatility = self.volatility(symbol) / 100.0;
+        let volatility = self.volatility_until(symbol, date) / 100.0;
         let growth = pricing::rate_at(&self.curve, years) / 100.0 - volatility * volatility / 2.0;
         let (mut passed, mut all) = (0.0, 0.0);
         for step in -500..=500 {
@@ -360,9 +407,18 @@ impl View {
                 let paid = self.dividends_until(underlying, *expiry);
                 let (spot, strike) = (self.spot(underlying) - paid, strike.as_f64());
                 let years = self.date.years_until(*expiry).max(0.0);
-                let volatility = self.volatility(underlying) / 100.0 * skew(spot, strike);
+                let whole = self.volatility_until(underlying, *expiry);
+                let volatility = whole / 100.0 * skew(spot, strike);
                 let rate = pricing::rate_at(&self.curve, years) / 100.0;
-                let greeks = pricing::black_scholes(*kind, spot, strike, years, rate, volatility);
+                let mut greeks =
+                    pricing::black_scholes(*kind, spot, strike, years, rate, volatility);
+                if years > 0.0 {
+                    // The part of the price that is for a jump on a report stays until that day.
+                    let ordinary = self.volatility(underlying) / whole;
+                    let decay = greeks.vega * 100.0 * volatility / (2.0 * years);
+                    greeks.theta += decay * (1.0 - ordinary * ordinary) / 365.0;
+                    greeks.vega *= ordinary;
+                }
                 Theory {
                     price: greeks.price,
                     greeks: Some(greeks),
@@ -423,6 +479,32 @@ fn credit_spread(symbol: &str) -> f64 {
 /// Options that pay out when the stock falls cost more, because buyers fear crashes.
 fn skew(spot: f64, strike: f64) -> f64 {
     if spot <= 0.0 { 1.0 } else { (1.0 - 0.6 * (strike / spot).ln()).clamp(0.5, 2.0) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Report {
+    /// It comes out before trading starts on this day.
+    pub date: Date,
+    /// Up or down, in percent. On two of three reports the stock moves less than this.
+    pub typical_move: f64,
+}
+
+/// The days after a date on which a company reports its results, soonest first.
+fn reports(symbol: &str, after: Date) -> impl Iterator<Item = Report> + use<> {
+    let (year, ..) = after.parts();
+    REPORTS.iter().find(|report| report.0 == symbol).into_iter().flat_map(
+        move |&(_, day, typical_move)| {
+            (year..)
+                .flat_map(move |year| REPORT_MONTHS.map(|month| Date::new(year, month, day)))
+                .map(Date::business_day)
+                .skip_while(move |&date| date <= after)
+                .map(move |date| Report { date, typical_move })
+        },
+    )
+}
+
+pub fn next_report(symbol: &str, after: Date) -> Option<Report> {
+    reports(symbol, after).next()
 }
 
 /// What volatility tends to go back to, in percent a year.

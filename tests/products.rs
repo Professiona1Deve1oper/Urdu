@@ -461,6 +461,84 @@ fn the_breakdown_tells_volatility_from_the_stock() {
     check_breakdowns(&desk.engine, 1);
 }
 
+// ---- Company results ----
+
+/// Skips to the evening before QNTM reports, with one call and one put that end after it.
+fn before_a_report() -> (Desk, String, String) {
+    let mut desk = full_market("1000000");
+    let report = market::next_report("QNTM", desk.engine.date()).unwrap();
+    assert_eq!((report.date, report.typical_move), (date("2027-01-12"), 9.0));
+    while desk.engine.date().next_business_day() < report.date {
+        market::next_day(&mut desk.engine).unwrap();
+    }
+    let spot = desk.engine.quote("QNTM").unwrap().mid().as_f64();
+    let near = |kind: OptionKind| {
+        let distance = |option: &Instrument| match &option.product {
+            Product::Option { underlying, kind: other, strike, expiry }
+                if underlying == "QNTM" && *other == kind && *expiry == date("2027-01-15") =>
+            {
+                Some((strike.as_f64() - spot).abs())
+            }
+            _ => None,
+        };
+        let options = desk.engine.market().filter_map(|(option, _)| {
+            distance(option).map(|distance| (distance, option.symbol.clone()))
+        });
+        options.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
+    };
+    let (call, put) = (near(Call), near(Put));
+    (desk, call, put)
+}
+
+#[test]
+fn options_are_expensive_until_the_results_are_out() {
+    fastrand::seed(4);
+    let (mut desk, call, put) = before_a_report();
+    let theory = |desk: &Desk, symbol: &str| {
+        View::of(&desk.engine).theory(desk.engine.instrument(symbol).unwrap())
+    };
+    let before = theory(&desk, &call);
+    assert!(before.volatility.unwrap() > 90.0, "{before:?}");
+    // Only the ordinary part of the price goes away with time.
+    let greeks = before.greeks.unwrap();
+    let ordinary = View::of(&desk.engine).volatility("QNTM") / 100.0;
+    let spot = desk.engine.quote("QNTM").unwrap().mid().as_f64();
+    let decay = greeks.gamma * (spot * ordinary).powi(2) / 2.0 / 365.0;
+    assert!((-greeks.theta / decay - 1.0).abs() < 0.25, "{greeks:?}, not {decay}");
+
+    desk.trade(&call, Buy, 5);
+    desk.trade(&put, Buy, 5);
+    let morning = market::Shock { days: 1, ..market::Shock::default() };
+    let crushed = portfolio(&desk).profit(&morning);
+    market::next_day(&mut desk.engine).unwrap();
+    assert!(theory(&desk, &call).volatility.unwrap() < 80.0);
+    let today = explain::of(&desk.engine, 1, None).unwrap();
+    let lost = part(&today, Cause::Report, Some("QNTM"));
+    assert!(lost < -1_000.0 && lost > crushed - 50.0, "{today:?}, {crushed}");
+    assert!(part(&today, Cause::Time, None).abs() < 700.0, "{today:?}");
+    assert!(part(&today, Cause::Trades, None).abs() < 60.0, "{today:?}");
+    check_breakdowns(&desk.engine, 1);
+}
+
+#[test]
+fn results_move_only_the_company_that_reports() {
+    let (desk, ..) = before_a_report();
+    // The night to the report, and the one before it.
+    let report = date("2027-01-12");
+    let swing = |symbol: &str, day: Date| {
+        let view = View::of(&desk.engine);
+        let view = view.at(symbol, view.spot(symbol), day);
+        let mut random = fastrand::Rng::with_seed(7);
+        let step = |_| (view.after_a_night(&mut random).spot(symbol) / view.spot(symbol)).ln();
+        ((0..3_000).map(step).map(|step| step * step).sum::<f64>() / 3_000.0).sqrt() * 100.0
+    };
+    let quiet = |symbol: &str| View::of(&desk.engine).volatility(symbol) / 252.0_f64.sqrt();
+    let expected = (81.0 + quiet("QNTM").powi(2)).sqrt();
+    assert!((swing("QNTM", report) / expected - 1.0).abs() < 0.05);
+    assert!((swing("QNTM", report.add_days(1)) / quiet("QNTM") - 1.0).abs() < 0.05);
+    assert!((swing("NOVA", report) / quiet("NOVA") - 1.0).abs() < 0.05);
+}
+
 // ---- Automatic hedging ----
 
 /// What the account depends on a stock, in shares.

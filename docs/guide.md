@@ -1,6 +1,6 @@
 # Learn from Urdu
 
-Seventeen short lessons. Each has something to try on the trading screen, what to look for, and the code
+Eighteen short lessons. Each has something to try on the trading screen, what to look for, and the code
 behind it. They build on each other, but you can stop anywhere. Start the app first:
 
 ```bash
@@ -331,7 +331,27 @@ existed. So waiting pairs are only looked at when every price is in.
 **Read:** `trade_pairs` in `src/domain/pair.rs`, where it is called in `publish` in `src/market.rs`, and the
 test `a_crash_of_all_stocks_does_not_set_off_a_pair`.
 
-### 17. Break it on purpose
+### 17. Right, and still losing
+
+QNTM reports its results before trading starts on Tuesday 12 January. Start with a new database, or wait for
+its next report: the list of stocks shows when.
+
+1. Press **End day** until it is the evening before. Open **Options** and choose QNTM. Compare the
+   volatility of options that end this week with those that end next month.
+2. Buy 5 calls and 5 puts with the strike closest to the price, and end the day.
+3. Open **Performance** and look at **Where the profit came from**.
+
+**Look for:** you earned from the jump, whichever way it went, and lost because the results are out. Only a
+jump that is larger than people expected makes up for that. With only the calls, you can be right about the
+direction and still lose, because everybody knew that a jump was coming and it was in the price.
+
+The options that end this week are priced for the most movement, because the same jump has to fit into fewer
+days. After the report, the difference is gone.
+
+**Read:** `volatility_until` in `src/market.rs`. A jump and ordinary movement add up as squares, because
+they have nothing to do with each other.
+
+### 18. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.

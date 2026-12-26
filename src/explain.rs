@@ -5,11 +5,13 @@
 //! valuing what the account held that evening after each step. Whatever is left was not caused by
 //! the market: trades of the day itself, and the gap between bid and ask.
 
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use crate::{
     domain::{AccountId, Date, Engine, Error, Instrument, Money, Statement},
-    market::{View, usual_volatility},
+    market::{View, next_report, usual_volatility},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -17,6 +19,8 @@ use crate::{
 pub enum Cause {
     /// One stock moved, with everything that depends on it.
     Stock,
+    /// A company reported its results. Options lose what they cost extra because of that.
+    Report,
     /// People expect a stock to move more or less than before, which changes option prices.
     Volatility,
     Currency,
@@ -124,9 +128,19 @@ fn by_market(held: &[(&Instrument, i64)], evening: View, now: &View) -> Vec<Part
         Money::from_cents(((value - before) * 100.0).round() as i64)
     };
 
+    // Time passes first, with today's reports still to come.
+    let reports = |symbol: &String| {
+        next_report(symbol, view.date).is_some_and(|report| report.date <= now.date)
+    };
+    let mut awaited: BTreeSet<String> = usual_volatility().into_keys().filter(reports).collect();
+    view = view.awaiting(awaited.clone());
     view.date = now.date;
     let time = step(&view);
     let mut parts = Vec::new();
+    while let Some(symbol) = awaited.pop_first() {
+        view = view.awaiting(awaited.clone());
+        parts.push(Part { cause: Cause::Report, symbol: Some(symbol), amount: step(&view) });
+    }
     for (symbol, spot) in now.spots() {
         view = view.at(symbol, spot, now.date);
         let cause = match symbol {

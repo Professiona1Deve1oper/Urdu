@@ -38,7 +38,9 @@ function lineChart(target, { label, points, marks = [], lines = [], second = [],
   const state = (target.chartState ??= { focus: null });
   const width = Math.max(target.clientWidth, 260);
   const height = 250;
-  const edge = { top: 14, right: 68, bottom: 26, left: 58 };
+  // The latest value is written to the right of the line.
+  const longest = (endText ?? points.at(-1)?.text ?? '').length;
+  const edge = { top: 14, right: Math.max(68, longest * 7.5 + 14), bottom: 26, left: 58 };
   if (points.length < 2) {
     target.replaceChildren(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'Waiting for prices.' }));
     return;

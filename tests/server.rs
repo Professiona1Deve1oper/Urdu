@@ -304,6 +304,9 @@ async fn volatility_is_kept_after_a_restart() {
     assert!(before["now"].as_f64().unwrap() > 35.0, "{before}");
     assert_eq!(before["evenings"].as_array().unwrap().len(), 1);
     let prices = get(&app, "/api/market").await;
+    let is_nova = |instrument: &&Value| instrument["symbol"] == "NOVA";
+    let nova = prices["instruments"].as_array().unwrap().iter().find(is_nova).unwrap();
+    assert_eq!(nova["next_report"], json!({ "date": "2027-01-26", "typical_move": 6.0 }));
     drop(app);
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let app = start(&path);
