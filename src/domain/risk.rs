@@ -176,7 +176,7 @@ pub(super) fn check(
 /// Exits cannot do that, because they shrink with the position.
 fn closes_at_once(account: &Account, order: &Order, qty: Qty) -> bool {
     let held = account.position_qty(&order.request.symbol) * -order.request.side.sign();
-    order.is_exit() || !order.request.time_in_force.can_rest() && qty as i64 <= held
+    order.is_exit() || order.request.time_in_force.is_immediate() && qty as i64 <= held
 }
 
 /// Only the dangerous direction counts: paying far too much, or selling far too cheaply.

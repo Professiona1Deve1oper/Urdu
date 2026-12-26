@@ -77,6 +77,7 @@ fn new_order(message: &Message, account: AccountId) -> Result<OrderRequest, BadF
         "1" => TimeInForce::Gtc,
         "3" => TimeInForce::Ioc,
         "4" => TimeInForce::Fok,
+        "7" => TimeInForce::Close,
         other => return unknown(59, other),
     };
     Ok(OrderRequest {
@@ -379,6 +380,7 @@ impl<'a> Story<'a> {
                     TimeInForce::Gtc => 1,
                     TimeInForce::Ioc => 3,
                     TimeInForce::Fok => 4,
+                    TimeInForce::Close => 7,
                 },
             )
             .with(151, left)
@@ -390,14 +392,14 @@ impl<'a> Story<'a> {
     /// Adds what is particular to one event.
     fn details(&self, event: &Event, report: Message) -> Message {
         match event {
-            Event::OrderFilled { qty, price, fee, accrued, waited, .. } => report
+            Event::OrderFilled { qty, price, fee, accrued, waited, auction, .. } => report
                 .with(32, qty)
                 .with(31, price)
                 .with(12, fee)
                 .with(13, 3)
                 .with_some(159, (*accrued != Money::ZERO).then_some(accrued))
                 // Whether it added to what was on offer, or took from it.
-                .with(851, if *waited { 1 } else { 2 }),
+                .with_some(851, (!auction).then_some(if *waited { 1 } else { 2 })),
             Event::OrderCanceled { reason, .. } => report.with(58, reason),
             Event::OrderRejected { reason, .. } => report.with(103, 99).with(58, reason),
             Event::OrderExpired { reason, .. } => report.with(58, reason),

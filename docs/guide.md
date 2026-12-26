@@ -236,7 +236,32 @@ behind gets the next one.
 **Read:** `split` in `src/domain/block.rs`. A test caught the first version of the block letting one of
 its accounts trade with another one's waiting order, which would be trading with itself.
 
-### 14. Break it on purpose
+### 14. The closing auction
+
+The last price of the day matters more than any other. Funds are valued with it, and options pay by it.
+If it were just the last trade, one small order could decide it. So exchanges end the day with an
+*auction*: everyone who still wants to trade does so at once, at a single price.
+
+1. Pick **NOVA** and read the line below the order book. It says what the auction would do if the day
+   ended now, and whether buyers or sellers are left over.
+2. Take the other side. If there is demand for more, sell 500 with type **Market** and **At the close**.
+   If there is supply, buy. Watch how the line changes.
+3. Press **End day**, and click your order to see its price.
+4. Do it again with an order for 5,000.
+
+**Look for:** the price is the one at which the most shares change hands. Your 500 moved it a little,
+and 5,000 moved it a lot, against you.
+
+Step 2 looks like a good trade, because the larger side has to offer a better price. In a test on 1,648
+days with a price at least 0.1% away from the market, taking the other side got a price 0.19% better
+than the market. But the night moves prices much more than that. By the next morning, only 51% of those
+trades had made money, even before fees.
+
+**Read:** `find_price` in `src/domain/auction.rs`. It goes through all prices from low to high: buyers
+drop out on the way up, and sellers join. The test `no_other_price_would_trade_more` compares it with
+simply trying every price.
+
+### 15. Break it on purpose
 
 The tests are the best way to learn what the rules are for. Make one change, run `cargo test`, read
 what fails, and undo it with `git checkout src`.
@@ -244,7 +269,7 @@ what fails, and undo it with `git checkout src`.
 | Change | What it does |
 |---|---|
 | In `open_qty` in `engine.rs`, replace `self.can_fill(order)` with `0` | Forgets about open orders |
-| In `fill` in `engine.rs`, delete the line with `quote.take(side, qty)` | Sells the same shares to everyone |
+| In `take_offers` in `engine.rs`, delete the line with `quote.take(*side, qty)` | Sells the same shares to everyone |
 | In `is_past_stop` in `order.rs`, swap `>=` and `<=` | Turns stop orders around |
 | In `update` in `book.rs`, replace `order.priority` with `0` | Lets old orders jump the queue after a change |
 

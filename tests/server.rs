@@ -229,6 +229,28 @@ async fn account_rules_survive_a_restart_and_cover_options() {
 }
 
 #[tokio::test]
+async fn the_closing_auction_is_announced_and_held() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let order = json!({
+        "account": 1, "client_order_id": "c", "symbol": "NOVA", "side": "buy", "type": "market",
+        "time_in_force": "close", "qty": 10
+    });
+    let (_, order) = send(&app, "POST", "/api/orders", order).await;
+    assert_eq!(order["status"], "new", "{order}");
+    let auction = get(&app, "/api/book?symbol=NOVA").await["auction"].clone();
+    assert!(auction["qty"].as_u64().unwrap() >= 10, "{auction}");
+    assert_eq!(get(&app, "/api/book?symbol=OIL-JAN27").await["auction"], Value::Null);
+    send(&app, "POST", "/api/day/end", Value::Null).await;
+    let order = get(&app, "/api/orders/1").await;
+    assert_eq!((&order["status"], &order["avg_price"]), (&json!("filled"), &auction["price"]));
+    let market = get(&app, "/api/market").await;
+    let nova =
+        market["instruments"].as_array().unwrap().iter().find(|i| i["symbol"] == "NOVA").unwrap();
+    assert_eq!(nova["last_close"], auction["price"]);
+}
+
+#[tokio::test]
 async fn a_block_is_placed_over_http() {
     let folder = tempfile::tempdir().unwrap();
     let app = start_new(&folder.path().join("urdu.db")).await;

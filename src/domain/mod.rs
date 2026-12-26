@@ -1,4 +1,5 @@
 mod account;
+mod auction;
 mod block;
 mod book;
 mod date;
@@ -17,6 +18,7 @@ mod statement;
 mod summary;
 
 pub use account::{Account, Limits, Position};
+pub use auction::{Auction, CrowdOrder};
 pub use book::{Book, Level};
 pub use date::Date;
 pub use engine::{Amendment, Engine, Error};

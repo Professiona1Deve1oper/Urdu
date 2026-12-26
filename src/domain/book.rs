@@ -59,6 +59,16 @@ fn waiting_at(order: &Order) -> Option<Price> {
     }
 }
 
+/// How an order came to trade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum How {
+    /// It took what was on offer.
+    Took,
+    /// It waited, and the other side came to it.
+    Waited,
+    Auction,
+}
+
 /// Someone to trade with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Offer {
@@ -168,7 +178,7 @@ impl Engine {
             };
             let qty = shown.min(left);
             left -= qty;
-            self.fill(order, qty, price, None, true);
+            self.fill(order, qty, price, None, How::Waited);
         }
         qty - left
     }

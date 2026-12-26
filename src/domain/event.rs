@@ -17,6 +17,8 @@ pub enum Event {
     DayClosed { account: AccountId, statement: Statement },
     InstrumentListed { instrument: Instrument },
     InstrumentDelisted { symbol: String },
+    /// The closing price of the day, and how much changed hands in the auction.
+    AuctionHeld { symbol: String, price: Price, qty: Qty },
 
     AccountOpened { account: AccountId, name: String, deposit: Money, limits: Limits },
     TradingHalted { account: AccountId, reason: String },
@@ -61,6 +63,9 @@ pub enum Event {
         /// Whether this order was waiting in the book until the other side came. That is free.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         waited: bool,
+        /// Whether it traded in the closing auction, where nobody has a particular partner.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auction: bool,
     },
     OrderCanceled {
         order: OrderId,

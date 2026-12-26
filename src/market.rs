@@ -15,8 +15,8 @@ use crate::{
     bot::SharedBot,
     desk::{Desk, Stopped},
     domain::{
-        BOND_MULTIPLIER, CurvePoint, Date, Engine, Error, Fee, Instrument, Money, OptionKind,
-        Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER, Side,
+        BOND_MULTIPLIER, CrowdOrder, CurvePoint, Date, Engine, Error, Fee, Instrument, Money,
+        OptionKind, Price, Product, Quote, Rates, RepoRate, SWAP_MULTIPLIER, Side,
     },
     pricing::{self, Greeks},
 };
@@ -67,6 +67,8 @@ const IMPACT: f64 = 0.001;
 
 /// How likely it is that a customer comes to each side of a product, for every change of prices.
 const CUSTOMERS: f64 = 0.25;
+/// How much worse the next offer in the closing auction is, as a share of the price.
+const CROWD_STEP: f64 = 0.0005;
 
 const INDEX: &str = "INDEX";
 const OIL: &str = "OIL";
@@ -584,6 +586,28 @@ pub fn tick(engine: &mut Engine) {
     customers(engine);
 }
 
+/// What customers want in the closing auction. Funds and others who need the closing price do not
+/// care what it is, and there are rarely as many buyers as sellers. Traders wait on both sides to
+/// profit from that, a little further away with every step. It stays the same all day, so everyone
+/// can see it coming.
+fn crowd(stock: &Instrument, date: Date, quote: &Quote) -> Vec<CrowdOrder> {
+    let name = format!("{} {date}", stock.symbol);
+    let seed = name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mut random = fastrand::Rng::with_seed(seed);
+    let mut orders = Vec::new();
+    for (side, price) in [(Side::Buy, quote.bid), (Side::Sell, quote.ask)] {
+        orders.push(CrowdOrder { side, limit: None, qty: random.u64(0..=40) * 100 });
+        for step in 1..=10 {
+            let away = f64::from(step) * CROWD_STEP * -side.sign() as f64;
+            let limit = Some(Price::nearest(price.as_f64() * (1.0 + away), stock.tick));
+            orders.push(CrowdOrder { side, limit, qty: random.u64(1..=10) * 100 });
+        }
+    }
+    orders
+}
+
 /// Now and then a customer trades with an account that waits at a better price than the market.
 fn customers(engine: &mut Engine) {
     for symbol in engine.waited_for() {
@@ -638,6 +662,10 @@ fn publish(engine: &mut Engine, view: &View) {
         instruments.iter().partition(|instrument| instrument.product == Product::Stock);
     for instrument in stocks.into_iter().chain(others) {
         let quote = quote_around(instrument, view.theory(instrument).price);
+        if instrument.product == Product::Stock {
+            let crowd = crowd(instrument, engine.date(), &quote);
+            engine.update_crowd(&quote.symbol, crowd).expect("simulated prices are valid");
+        }
         engine.update_quote(quote).expect("simulated prices are valid");
     }
     engine.enforce_margin();

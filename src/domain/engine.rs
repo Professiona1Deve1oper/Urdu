@@ -12,7 +12,8 @@ use super::{
     Account, AccountId, Date, Event, Exit, Instrument, Limits, Money, Order, OrderId, OrderRequest,
     Position, Price, Pricing, Product, Qty, Quote, Rates, Recorded, Rejection, Repo, RepoId, Side,
     Statement, Status, TimeInForce,
-    book::{Books, Offer},
+    auction::CrowdOrder,
+    book::{Books, How, Offer},
     margin::{Pending, Terms},
     risk::{self, Standing},
 };
@@ -62,6 +63,10 @@ pub struct Engine {
     pub(super) repos: BTreeMap<RepoId, Repo>,
     pub(super) repo_count: u64,
     pub(super) quotes: BTreeMap<String, Quote>,
+    /// What the simulated market wants to trade in each closing auction.
+    pub(super) crowds: HashMap<String, Vec<CrowdOrder>>,
+    /// The latest closing price of each stock, and its day.
+    pub(super) closes: HashMap<String, (Date, Price)>,
     pub(super) rates: Rates,
     pub(super) orders: BTreeMap<OrderId, Order>,
     history: HashMap<OrderId, Vec<Recorded>>,
@@ -73,7 +78,7 @@ pub struct Engine {
     order_events: HashMap<AccountId, Vec<(u64, OrderId)>>,
     by_account: HashMap<AccountId, Vec<OrderId>>,
     open_by_account: HashMap<AccountId, BTreeSet<OrderId>>,
-    open_by_symbol: HashMap<String, BTreeSet<OrderId>>,
+    pub(super) open_by_symbol: HashMap<String, BTreeSet<OrderId>>,
     pub(super) books: Books,
     /// The orders of each block, by the number of the first.
     pub(super) blocks: HashMap<OrderId, Vec<OrderId>>,
@@ -382,7 +387,9 @@ impl Engine {
             return invalid("an order that is spread over time cannot hide its size or only wait");
         }
         if request.pricing == Pricing::Market && request.time_in_force.can_rest() {
-            return invalid("a market order trades immediately, so use ioc or fok");
+            return invalid(
+                "a market order trades immediately or at the close: use ioc, fok or close",
+            );
         }
         let waits = matches!(request.pricing, Pricing::Stop { .. } | Pricing::Exit(_));
         if waits && !request.time_in_force.can_rest() {
@@ -394,6 +401,9 @@ impl Engine {
         self.account(request.account)?;
         if !self.quotes.contains_key(&request.symbol) {
             return Err(Error::NotFound("symbol"));
+        }
+        if request.time_in_force == TimeInForce::Close && !self.has_auction(&request.symbol) {
+            return invalid("only stocks have a closing auction");
         }
         let instrument = &self.instruments[&request.symbol];
         validate_pricing(instrument, request.side, request.pricing)?;
@@ -613,7 +623,7 @@ impl Engine {
     /// Trades an open order with whatever is on offer, then deals with what is left.
     pub(super) fn trade(&mut self, id: OrderId) {
         let order = &self.orders[&id];
-        if !order.status.is_open() {
+        if !order.status.is_open() || order.request.time_in_force == TimeInForce::Close {
             return;
         }
         let (side, time_in_force) = (order.request.side, order.request.time_in_force);
@@ -626,7 +636,7 @@ impl Engine {
         if !too_few {
             self.take_offers(id);
         }
-        if !time_in_force.can_rest() {
+        if time_in_force.is_immediate() {
             let order = &self.orders[&id];
             let market = self.quotes[&symbol].price_for(side);
             let reason = if on_offer == 0 && !order.is_marketable_at(market) {
@@ -668,9 +678,9 @@ impl Engine {
             if let (None, Some(quote)) = (with, self.quotes.get_mut(symbol)) {
                 quote.take(*side, qty);
             }
-            self.fill(id, qty, price, with, false);
+            self.fill(id, qty, price, with, How::Took);
             if let Some(other) = with {
-                self.fill(other, qty, price, Some(id), true);
+                self.fill(other, qty, price, Some(id), How::Waited);
             }
         }
     }
@@ -686,7 +696,7 @@ impl Engine {
         let qty = order.remaining().min(quote.size_for(side));
         if qty > 0 && order.is_marketable_at(quote.price_for(side)) {
             quote.take(side, qty);
-            self.fill(id, qty, price, None, true);
+            self.fill(id, qty, price, None, How::Waited);
         }
     }
 
@@ -708,9 +718,11 @@ impl Engine {
         qty: Qty,
         price: Price,
         with: Option<OrderId>,
-        waited: bool,
+        how: How,
     ) {
         let order = &self.orders[&id];
+        // An order that only waits was promised that it never pays.
+        let waited = how == How::Waited || order.request.wait_only;
         let account = order.request.account;
         let symbol = order.request.symbol.clone();
         let instrument = &self.instruments[&symbol];
@@ -719,7 +731,17 @@ impl Engine {
             false => order.next_fee(instrument, instrument.value(price, qty as i64), qty),
         };
         let accrued = instrument.accrued(self.date).times(qty as i64);
-        self.record(Event::OrderFilled { order: id, qty, price, fee, accrued, with, waited });
+        let auction = how == How::Auction;
+        self.record(Event::OrderFilled {
+            order: id,
+            qty,
+            price,
+            fee,
+            accrued,
+            with,
+            waited,
+            auction,
+        });
         self.protect(id, qty);
         self.cancel_idle_exits(account, &symbol);
     }
@@ -986,6 +1008,9 @@ impl Engine {
     fn apply(&mut self, recorded: &Recorded) {
         self.seq = recorded.seq;
         match &recorded.event {
+            Event::AuctionHeld { symbol, price, .. } => {
+                self.closes.insert(symbol.clone(), (self.date, *price));
+            }
             Event::DayStarted { date } => {
                 self.date = *date;
                 self.days.push((recorded.seq, *date));

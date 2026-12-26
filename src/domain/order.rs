@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::{AccountId, Instrument, Money, Price, Qty, Quote, margin::Pending};
+use super::{
+    AccountId, Instrument, Money, Price, Qty, Quote, auction::COLLAR_BPS, margin::Pending,
+};
 
 pub type OrderId = u64;
 
@@ -105,6 +107,8 @@ pub enum TimeInForce {
     Day,
     /// Works until it is filled or canceled.
     Gtc,
+    /// Waits for the closing auction. What it cannot fill there expires.
+    Close,
     /// Immediate or cancel: fills what it can and cancels the rest.
     Ioc,
     /// Fill or kill: fills completely and immediately, or not at all.
@@ -112,8 +116,14 @@ pub enum TimeInForce {
 }
 
 impl TimeInForce {
+    /// Whether it can wait in the order book.
     pub fn can_rest(self) -> bool {
         matches!(self, TimeInForce::Day | TimeInForce::Gtc)
+    }
+
+    /// Whether it is over straight away.
+    pub fn is_immediate(self) -> bool {
+        matches!(self, TimeInForce::Ioc | TimeInForce::Fok)
     }
 }
 
@@ -290,6 +300,12 @@ impl Order {
     ) -> Pending {
         let side = self.request.side;
         let price = match pricing {
+            // The closing price can be a little worse than the market is now.
+            Pricing::Market if self.request.time_in_force == TimeInForce::Close => {
+                let (market, tick) = (quote.price_for(side).micros(), instrument.tick.micros());
+                let worst = market + market / 10_000 * COLLAR_BPS * side.sign();
+                Price::from_micros((worst / tick + side.sign().max(0)).max(1) * tick)
+            }
             Pricing::Market => quote.price_for(side),
             Pricing::Limit(limit) => limit,
             Pricing::Stop { stop, limit } => limit.unwrap_or(stop),

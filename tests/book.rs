@@ -428,11 +428,118 @@ fn hiding_and_waiting_need_an_order_that_can_wait() {
     }
 }
 
+// ---- The closing auction ----
+
+fn crowd(side: Side, limit: Option<&str>, qty: Qty) -> CrowdOrder {
+    CrowdOrder { side, limit: limit.map(price), qty }
+}
+
+impl Market {
+    fn at_close(&mut self, account: AccountId, side: Side, qty: Qty, pricing: Pricing) -> OrderId {
+        let mut request = self.request(account, side, qty, pricing);
+        request.time_in_force = TimeInForce::Close;
+        self.engine.place(request).unwrap().0
+    }
+}
+
+#[test]
+fn everyone_gets_the_same_price_at_the_close() {
+    let mut market = market();
+    let waits = market.limit(1, Buy, 50, "100.50");
+    let any = market.at_close(2, Sell, 80, Pricing::Market);
+    let picky = market.at_close(3, Buy, 40, Pricing::Limit(price("100.00")));
+    let low = market.at_close(3, Buy, 40, Pricing::Limit(price("90.00")));
+    assert!([any, picky, low].iter().all(|id| market.order(*id).status == Status::New));
+    assert_eq!(market.levels(1)[0].len(), 2, "orders for the close are not in the book");
+    let so_far = market.engine.auction_so_far(NOVA).unwrap();
+    assert_eq!((so_far.price, so_far.qty), (price("100.00"), 80));
+
+    market.engine.end_day();
+    assert_eq!(market.engine.last_close(NOVA), Some(price("100.00")));
+    assert_eq!(market.fills(waits), [(50, "100.00".into(), None)], "better than its own limit");
+    assert_eq!(market.fills(any), [(80, "100.00".into(), None)]);
+    assert_eq!(market.fills(picky), [(30, "100.00".into(), None)]);
+    assert_eq!(market.order(picky).status, Status::Expired);
+    assert_eq!(market.order(low).status, Status::Expired);
+    // Nobody waited for the other, so both pay.
+    assert_eq!(market.engine.account(1).unwrap().fees, money("5000.00").bps(5));
+}
+
+#[test]
+fn others_take_part_in_the_auction_too() {
+    let mut market = market();
+    let many = vec![crowd(Buy, None, 500), crowd(Sell, Some("101.50"), 300)];
+    market.engine.update_crowd(NOVA, many).unwrap();
+    // 500 want to buy at any price. The market offers 100 at 101.00, and 300 more at 101.50.
+    let sell = market.at_close(1, Sell, 50, Pricing::Limit(price("101.20")));
+    let auction = market.engine.auction_so_far(NOVA).unwrap();
+    assert_eq!((auction.buying, auction.selling, auction.qty), (500, 450, 450));
+    market.engine.end_day();
+    assert_eq!(market.fills(sell), [(50, "101.50".into(), None)]);
+    let odd = vec![crowd(Buy, Some("100.005"), 1)];
+    assert!(matches!(market.engine.update_crowd(NOVA, odd), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn a_block_shares_what_it_gets_at_the_close() {
+    let mut market = market();
+    let mut request = market.request(0, Buy, 0, Pricing::Market);
+    request.time_in_force = TimeInForce::Close;
+    let ids = market.engine.place_block(&request, &[(1, 100), (2, 300)]).unwrap();
+    // Its own account sits out, because its order is younger.
+    let own = market.at_close(2, Sell, 50, Pricing::Market);
+    market.engine.update_crowd(NOVA, vec![crowd(Sell, None, 100)]).unwrap();
+    market.engine.end_day();
+    let filled: Vec<Qty> = ids.iter().map(|id| market.order(*id).filled).collect();
+    assert_eq!(filled, [50, 150]);
+    assert_eq!(market.order(own).filled, 0);
+}
+
+#[test]
+fn an_order_for_any_closing_price_needs_enough_money_for_the_worst() {
+    let mut market = market();
+    // 980 at 101.00 is just affordable, but the closing price can be 3% higher.
+    let qty = 980;
+    let now = market.request(1, Buy, qty, Pricing::Limit(price("101.00")));
+    let now = market.engine.place(now).unwrap().0;
+    assert!(market.order(now).status.is_open());
+    market.engine.cancel(now).unwrap();
+    let close = market.at_close(2, Buy, qty, Pricing::Market);
+    assert_eq!(market.order(close).status, Status::Rejected);
+
+    // If prices rise before the close, it is checked again.
+    let close = market.at_close(2, Buy, 950, Pricing::Market);
+    assert_eq!(market.order(close).status, Status::New);
+    market.quote("109.00", "111.00", 5_000);
+    market.engine.end_day();
+    assert_eq!(market.order(close).status, Status::Canceled);
+    assert_eq!(market.engine.account(2).unwrap().cash, money("100000.00"));
+}
+
+#[test]
+fn only_some_orders_can_wait_for_the_close() {
+    let mut market = market();
+    let limit = Pricing::Limit(price("100.00"));
+    let stop = Pricing::Stop { stop: price("95.00"), limit: None };
+    let good = market.request(1, Sell, 10, limit);
+    let good = OrderRequest { time_in_force: TimeInForce::Close, ..good };
+    let bad = [
+        OrderRequest { pricing: stop, ..good.clone() },
+        OrderRequest { show_qty: Some(5), ..good.clone() },
+        OrderRequest { wait_only: true, ..good.clone() },
+        OrderRequest { spread_seconds: Some(60), ..good.clone() },
+    ];
+    for request in bad {
+        assert!(matches!(market.engine.place(request), Err(Error::Invalid(_))));
+    }
+    market.engine.place(good).unwrap();
+}
+
 /// Random orders from three accounts. Whatever they do, no money appears or disappears, the best
 /// price always goes first, and no two orders that could trade are left waiting.
 #[test]
 fn a_busy_book_stays_fair() {
-    let mut matched = 0;
+    let (mut matched, mut auctions) = (0, 0);
     for seed in 0..20 {
         fastrand::seed(seed);
         let mut market = market();
@@ -456,6 +563,7 @@ fn a_busy_book_stays_fair() {
                     match fastrand::u32(0..8) {
                         0 => request.time_in_force = Fok,
                         1 if pricing != Pricing::Market => request.spread_seconds = Some(30),
+                        5 => request.time_in_force = TimeInForce::Close,
                         3 if pricing != Pricing::Market && request.qty > 7 => {
                             request.show_qty = Some(fastrand::u64(1..=7));
                         }
@@ -479,6 +587,12 @@ fn a_busy_book_stays_fair() {
                         let _ = market.engine.amend(id, change);
                     }
                 }
+                8 if fastrand::u32(0..4) == 0 => {
+                    let some = |side| CrowdOrder { side, limit: None, qty: fastrand::u64(0..=90) };
+                    let crowd = vec![some(Buy), some(Sell)];
+                    market.engine.update_crowd(NOVA, crowd).unwrap();
+                    market.engine.end_day();
+                }
                 8 => drop(market.engine.visit(NOVA, side, fastrand::u64(1..=50))),
                 _ => {
                     mid = (mid + fastrand::i64(-40..=40)).clamp(50_00, 200_00);
@@ -488,6 +602,28 @@ fn a_busy_book_stays_fair() {
             }
 
             let events = market.engine.take_unsaved();
+            // In an auction all get the same price, within their limits, and nobody is on both sides.
+            if let Some((close, most)) = events.iter().find_map(|recorded| match recorded.event {
+                Event::AuctionHeld { price, qty, .. } => Some((price, qty)),
+                _ => None,
+            }) {
+                auctions += 1;
+                let (mut sides, mut bought, mut sold) = ([None; 4], 0, 0);
+                for recorded in &events {
+                    let Event::OrderFilled { order, qty, price, auction: true, .. } =
+                        recorded.event
+                    else {
+                        continue;
+                    };
+                    let order = market.order(order);
+                    let side = order.request.side;
+                    assert!(price == close && order.pricing.accepts(side, price));
+                    let seen = &mut sides[order.request.account as usize];
+                    assert!(seen.replace(side).is_none_or(|before| before == side));
+                    *(if side == Buy { &mut bought } else { &mut sold }) += qty;
+                }
+                assert!(bought <= most && sold <= most);
+            }
             // Between accounts, exactly what one side sells the other side buys.
             let (mut units, mut value) = (0, 0);
             for recorded in &events {
@@ -529,6 +665,7 @@ fn a_busy_book_stays_fair() {
                         && matches!(order.pricing, Pricing::Limit(_))
                         && order.request.spread_seconds.is_none()
                         && order.request.block.is_none()
+                        && order.request.time_in_force != TimeInForce::Close
                 });
                 waits.collect::<Vec<_>>()
             };
@@ -548,5 +685,5 @@ fn a_busy_book_stays_fair() {
             assert!(replayed.orders(account).eq(market.engine.orders(account)));
         }
     }
-    assert!(matched > 1_000, "only {matched} trades between accounts");
+    assert!(matched > 1_000 && auctions > 100, "{matched} trades and {auctions} auctions");
 }

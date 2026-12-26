@@ -272,7 +272,7 @@ async fn refused_orders_say_why() {
         (order("y", 1).with(40, "P"), "40", "5"),
         (order("y", 1).with(40, 2), "44", "1"),
         (order("y", 1).with(40, 2).with(44, "cheap"), "44", "6"),
-        (order("y", 1).with(40, 1).with(59, 7), "59", "5"),
+        (order("y", 1).with(40, 1).with(59, 2), "59", "5"),
         (
             Message::new("D")
                 .with(11, "y")
@@ -546,4 +546,21 @@ async fn orders_can_hide_their_size_or_only_wait() {
     client.send(buy("c", 40, "101.00")).await;
     client.report("0", "0").await;
     assert_eq!(client.report("F", "2").await.get(851), Some("2"));
+}
+
+#[tokio::test]
+async fn an_order_for_the_close_is_filled_when_the_day_ends() {
+    let folder = folder();
+    let server = Server::start(folder.path()).await;
+    let mut client = Client::log_in(&server, 1).await;
+    client.send(order("a", 10).with(40, 1).with(59, 7)).await;
+    assert_eq!(client.report("0", "0").await.get(59), Some("7"));
+    let crowd = vec![CrowdOrder { side: Side::Sell, limit: None, qty: 10 }];
+    let close = move |engine: &mut Engine| {
+        engine.update_crowd("NOVA", crowd).unwrap();
+        engine.end_day();
+    };
+    server.desk.call(close).await.unwrap();
+    let filled = client.report("F", "2").await;
+    assert_eq!((filled.get(31), filled.get(851)), (Some("100.00"), None));
 }

@@ -156,8 +156,14 @@ function showProducts() {
     .sort((a, b) => group(a).localeCompare(group(b)) || end(a).localeCompare(end(b)));
   const quotes = (i) => [cell(pick(i, 'sell'), 'n'), cell(pick(i, 'buy'), 'n')];
   const sizes = (i) => cell(`${shares(i.bid_size)} / ${shares(i.ask_size)}`, 'n quiet');
+  const change = (i) => {
+    const moved = i.last_close && ((Number(i.bid) + Number(i.ask)) / 2 / i.last_close - 1) * 100;
+    const node = cell(moved ? `${moved > 0 ? '+' : ''}${moved.toFixed(2)}%` : '–', `n ${moved ? (moved > 0 ? 'up' : 'down') : 'quiet'}`);
+    if (i.last_close) node.title = `Closed at ${price(i.symbol, i.last_close)}`;
+    return node;
+  };
   const [headings, row] = {
-    stock: [['Symbol', 'Name', '#Bid', '#Ask', '#On offer', '#Next dividend'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i),
+    stock: [['Symbol', 'Name', '#Bid', '#Ask', '#On offer', '#Since the close', '#Next dividend'], (i) => [cell(i.name, 'quiet'), ...quotes(i), sizes(i), change(i),
       cell(i.next_dividend ? `${i.next_dividend.amount} on ${day(i.next_dividend.date)}` : 'None', 'n quiet')]],
     future: [['Symbol', 'Contract', 'Expires', '#Bid', '#Ask', '#On offer', '#One contract', '#Margin'],
       (i) => [cell(i.name.split(',')[0], 'quiet name'), cell(day(i.product.expiry), 'quiet'), ...quotes(i), sizes(i),
@@ -325,7 +331,15 @@ function chartSymbol(symbol) {
 const LEVELS = 6;
 
 // The most expensive offers are at the top, so the two sides meet in the middle.
-function showBook({ symbol, bids, asks }) {
+function showBook({ symbol, bids, asks, auction }) {
+  const stock = kindOf(find(symbol)) === 'stock';
+  $('auction').hidden = !stock;
+  if (stock && auction) {
+    const more = auction.buying - auction.selling;
+    $('auction').textContent = `Closing auction so far: ${shares(auction.qty)} would trade at ${price(symbol, auction.price)}. ${more ? `There is ${more > 0 ? 'demand' : 'supply'} for ${shares(Math.abs(more))} more at that price.` : 'Demand and supply match.'}`;
+  } else {
+    $('auction').textContent = 'Closing auction so far: buyers and sellers do not agree on a price.';
+  }
   const [buyers, sellers] = [bids.slice(0, LEVELS), asks.slice(0, LEVELS)];
   const most = Math.max(...[...buyers, ...sellers].map((level) => level.qty));
   const line = (side) => (level, i) => {
@@ -432,7 +446,7 @@ function showOrders(orders) {
       el('td', '', button('#' + o.id, 'small', () => showDetails(o.id))),
       el('td', o.side, o.side === 'buy' ? 'Buy' : 'Sell'), el('td', '', o.symbol),
       el('td', 'n', `${shares(o.filled)} of ${shares(o.qty)}`), el('td', 'n', priceOf(o)),
-      el('td', 'n', price(o.symbol, o.avg_price, 2)), el('td', '', isWaiting(o) ? 'Waiting for stop' : o.spread_seconds && isOpen(o) ? 'Spreading' : STATUS[o.status]),
+      el('td', 'n', price(o.symbol, o.avg_price, 2)), el('td', '', isWaiting(o) ? 'Waiting for stop' : o.time_in_force === 'close' && isOpen(o) ? 'Waiting for the close' : o.spread_seconds && isOpen(o) ? 'Spreading' : STATUS[o.status]),
       el('td', 'reason', o.reason || ''),
       el('td', 'n', isOpen(o) ? button('Cancel', 'small', () => act(() => api('POST', `/orders/${o.id}/cancel`))) : ''))),
     'No orders to show.');
@@ -450,12 +464,12 @@ function describe({ event: e }) {
     return `when the price reaches ${stop}, ${limit ? `at ${limit} or better` : 'at the market price'}`;
   };
   switch (e.type) {
-    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${at(e.request.pricing)}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}${e.request.show_qty ? `, showing ${shares(e.request.show_qty)} at a time` : ''}${e.request.wait_only ? ', only waiting' : ''}${e.request.block ? `, shared with other accounts as block #${e.request.block}` : ''}`;
+    case 'order_accepted': return `${e.request.parent ? `Placed to protect order #${e.request.parent}` : 'Accepted'}: ${e.request.side} ${shares(e.request.qty)} ${e.request.symbol} ${e.request.time_in_force !== 'close' ? at(e.request.pricing) : e.request.pricing === 'market' ? 'at the closing price' : `at the close, ${at(e.request.pricing)}`}${e.request.spread_seconds ? `, spread over ${e.request.spread_seconds / 60} minutes`.replace(/ 1 minutes$/, ' 1 minute') : ''}${e.request.show_qty ? `, showing ${shares(e.request.show_qty)} at a time` : ''}${e.request.wait_only ? ', only waiting' : ''}${e.request.block ? `, shared with other accounts as block #${e.request.block}` : ''}`;
     case 'order_rejected': return `Rejected: ${e.reason}`;
     case 'order_amended': return `Changed to ${shares(e.qty)} ${at(e.pricing)}`;
     case 'order_triggered': return `Stop price reached: the market is at ${e.price}`;
     case 'stop_moved': return `Stop moved to ${e.stop}`;
-    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, ${e.waited ? 'no fee because it waited' : `fee ${e.fee}`}${/[1-9]/.test(e.accrued) ? `, bond interest ${e.accrued}` : ''}${e.with ? `, with order #${e.with} of another account` : ''}`;
+    case 'order_filled': return `Filled ${shares(e.qty)} at ${e.price}, ${e.waited ? 'no fee because it waited' : `fee ${e.fee}`}${/[1-9]/.test(e.accrued) ? `, bond interest ${e.accrued}` : ''}${e.with ? `, with order #${e.with} of another account` : ''}${e.auction ? ', in the closing auction' : ''}`;
     case 'order_canceled': return `Canceled: ${e.reason}`;
     case 'order_expired': return `Expired: ${e.reason}`;
     case 'account_opened': return `Account opened with ${amount(e.deposit)}`;
@@ -563,11 +577,13 @@ function updateTicket() {
   }
   $('protect').hidden = exits;
   $('others').hidden = !['market', 'limit'].includes(type) || !$('shares').childElementCount;
+  const isStock = find(ticket.symbol.value)?.product.type === 'stock';
   for (const option of ticket.time_in_force.options) {
     const waits = ['day', 'gtc'].includes(option.value);
-    option.disabled = type === 'market' ? waits : stops && !waits;
+    const atClose = option.value === 'close';
+    option.disabled = atClose && !isStock || (type === 'market' ? waits : stops && !waits);
   }
-  if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = stops ? 'gtc' : 'ioc';
+  if (ticket.time_in_force.selectedOptions[0].disabled) ticket.time_in_force.value = stops ? 'gtc' : type === 'limit' ? 'day' : 'ioc';
   const { manner } = ticket;
   manner.disabled = type !== 'limit' || !['day', 'gtc'].includes(ticket.time_in_force.value);
   manner.parentElement.hidden = manner.disabled;
@@ -575,7 +591,8 @@ function updateTicket() {
   const stopHint = exits ? ' Fill in at least one price. It only ever closes a position you have.' : !stops ? '' : selling
     ? ' Sells once the bid falls to the stop price. Use it to limit a loss.'
     : ' Buys once the ask rises to the stop price, and never above the limit.';
-  $('hint').textContent = (instrument ? explain(instrument, selling) : '') + stopHint;
+  const closeHint = ticket.time_in_force.value === 'close' ? ' Everyone who waits for the end of the day trades together, at one price.' : '';
+  $('hint').textContent = (instrument ? explain(instrument, selling) : '') + stopHint + closeHint;
   const submit = ticket.querySelector('.submit');
   submit.textContent = selling ? 'Sell' : 'Buy';
   submit.classList.toggle('selling', selling);

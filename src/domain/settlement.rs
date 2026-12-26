@@ -29,16 +29,23 @@ impl Engine {
         Ok(())
     }
 
-    /// Ends the trading day: expires orders and contracts, pays out profits, losses and interest,
+    /// Ends the trading day: holds the closing auctions, expires orders and contracts, pays out profits, losses and interest,
     /// and moves on to the next business day.
     pub fn end_day(&mut self) -> Date {
         let today = self.date;
+        let listed: Vec<String> = self.quotes.keys().cloned().collect();
+        for symbol in listed {
+            self.close_stock(&symbol);
+        }
         for account in self.account_ids() {
             for id in self.open_orders(account) {
                 let order = self.order(id).expect("open orders exist");
-                if order.request.time_in_force == TimeInForce::Day {
-                    self.record(Event::OrderExpired { order: id, reason: "the day ended".into() });
-                }
+                let reason = match order.request.time_in_force {
+                    TimeInForce::Day => "the day ended",
+                    TimeInForce::Close => "the closing auction could not fill it",
+                    _ => continue,
+                };
+                self.record(Event::OrderExpired { order: id, reason: reason.into() });
             }
         }
 
@@ -185,7 +192,10 @@ impl Engine {
         let Product::Option { underlying, kind, strike, .. } = &instrument.product else {
             return self.settlement_price(symbol).unwrap_or(NOTHING);
         };
-        let spot = self.quotes.get(underlying).map_or(*strike, Quote::mid).micros();
+        // The price of today's auction decides, if there was one.
+        let close = self.closes.get(underlying).filter(|(date, _)| *date == self.date);
+        let market = || self.quotes.get(underlying).map_or(*strike, Quote::mid);
+        let spot = close.map_or_else(market, |(_, price)| *price).micros();
         let worth = match kind {
             OptionKind::Call => spot - strike.micros(),
             OptionKind::Put => strike.micros() - spot,

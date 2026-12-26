@@ -67,7 +67,7 @@ the last day, the loan is renewed for another day. You can also lend cash and ea
 is limited to 3 times what the account is worth.
 
 **The calendar.** The first day is 4 January 2027, and a day lasts until you press **End day**. Then
-day orders expire, futures, swaps and currencies pay their profit or loss in cash, expired contracts
+the closing auctions are held, day orders expire, futures, swaps and currencies pay their profit or loss in cash, expired contracts
 pay out, interest is paid, repos end, and the date moves to the next business day. New contracts
 replace expired ones. Prices also move overnight, so a day can start with a jump. The performance tab shows
 how the account has done day by day.
@@ -109,6 +109,7 @@ The time in force decides what happens to the part that cannot trade at once:
 | `gtc` | Waits until it is filled or canceled |
 | `ioc` | Fills what it can now and cancels the rest |
 | `fok` | Fills completely now, or not at all |
+| `close` | Waits for the closing auction of a stock. What it cannot fill there expires |
 
 ```text
 new ──> partially_filled ──> filled
@@ -127,6 +128,14 @@ itself: its own orders are passed over. Now and then a simulated customer also t
 that waits at a better price than the market. When others come to an order that waits, it pays no fee.
 An order can hide its size and show only a small piece at a time (`show_qty`). Each new piece goes to
 the back of the line. It can also refuse to take what is on offer (`wait_only`), so it never pays a fee. Stop orders and exits stay out of the book until they trigger.
+
+**Closing auction.** At the end of the day, everyone who waits to trade a stock does so together, at
+one price: the one at which the most shares change hands. Orders in the book take part, and so do
+orders placed for the close, with a limit or without. All get the same price, even if they would have
+accepted a worse one, and all pay the usual fee. Orders without a limit go first, then the best limits,
+then the oldest orders. An account never ends up on both sides. The price can be at most 3% away from
+the market, so an order without a limit needs enough money for that. It becomes the closing price,
+which also decides what options on the stock pay if they end that day.
 
 **Blocks.** One order can be shared by up to 20 accounts, each with its own quantity. The block trades
 as one, and every trade is split in proportion to what each account asked for, at the same price.
@@ -208,7 +217,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `POST /api/market/shock` | Really move the market, with the same body as a scenario |
 | `POST /api/day/end?days=1` | End one or more days, at most 31 |
 | `GET /api/chart?account=1&symbol=NOVA` | The last 15 minutes of prices, with your trades and open orders |
-| `GET /api/book?symbol=NOVA&account=1` | Everything on offer, best prices first, and how much of it is yours |
+| `GET /api/book?symbol=NOVA&account=1` | Everything on offer, best prices first, how much of it is yours, and what the closing auction would do now |
 | `GET /api/bot`, `POST /api/bot/start`, `.../stop` | See, start or stop the trading bot |
 
 ```bash
@@ -259,6 +268,7 @@ the settings to connect with:
 
 - Order types are market, limit, stop and stop limit. A market order marked as a day order counts as
   "immediate or cancel", because it never waits.
+- `TimeInForce` (59) set to `7` waits for the closing auction.
 - `MaxFloor` (111) shows only that much of an order, and `ExecInst` (18) set to `6` makes it only wait.
 - Reports cover all orders of the account, also those from the trading screen.
 - Fills that happen while a program is away are reported when it logs in again.
@@ -277,7 +287,8 @@ the settings to connect with:
   replaying the events at startup rebuilds everything.
 - `src/fix.rs` and `src/fix` let other programs trade with FIX. Reports are made from the saved events,
   so none can get lost.
-- `src/domain/book.rs` finds whom an order trades with, and `src/domain/block.rs` shares orders fairly.
+- `src/domain/book.rs` finds whom an order trades with, `src/domain/auction.rs` finds the closing price,
+  and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
   options earn, `src/performance.rs` looks back at each day, and `src/export.rs` writes the files for

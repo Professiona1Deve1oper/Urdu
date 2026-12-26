@@ -5,6 +5,7 @@
 
 use super::{
     AccountId, Engine, Error, Order, OrderId, OrderRequest, Price, Pricing, Qty,
+    book::How,
     engine::{conflict, invalid},
 };
 
@@ -100,13 +101,13 @@ impl Engine {
         qty: Qty,
         price: Price,
         with: Option<OrderId>,
-        waited: bool,
+        how: How,
     ) {
         let partners = self.partners(&self.orders[&id]);
         let asked: Vec<_> = partners.iter().map(|id| &self.orders[id]).map(asked).collect();
         for (id, qty) in partners.into_iter().zip(split(qty, &asked)) {
             if qty > 0 {
-                self.fill_one(id, qty, price, with, waited);
+                self.fill_one(id, qty, price, with, how);
             }
         }
     }

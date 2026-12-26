@@ -22,9 +22,9 @@ use crate::{
     bot::{Bot, SharedBot},
     desk::{Desk, Stopped},
     domain::{
-        AccountId, Amendment, Book, Date, Direction, Engine, Error, Event, Exit, Instrument,
-        Limits, Money, Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates, Recorded,
-        Repo, RepoId, Side, Status, TimeInForce,
+        AccountId, Amendment, Auction, Book, Date, Direction, Engine, Error, Event, Exit,
+        Instrument, Limits, Money, Order, OrderId, OrderRequest, Price, Pricing, Qty, Quote, Rates,
+        Recorded, Repo, RepoId, Side, Status, TimeInForce,
     },
     export,
     market::{self, BondFigures, Dividend, Point, SharedHistory, Shock, SwapFigures, Theory, View},
@@ -704,13 +704,26 @@ struct BookFilter {
     account: Option<AccountId>,
 }
 
+#[derive(Serialize)]
+struct BookView {
+    #[serde(flatten)]
+    book: Book,
+    /// What the closing auction would do if the day ended now. Only for stocks.
+    auction: Option<Auction>,
+}
+
 /// Everything on offer. With an account, it also says what part of it is the account's own.
 async fn book(
     State(desk): State<Desk>,
     filter: Result<Query<BookFilter>, QueryRejection>,
-) -> ApiResult<Json<Book>> {
+) -> ApiResult<Json<BookView>> {
     let Query(BookFilter { symbol, account }) = filter?;
-    let book = desk.call(move |engine| engine.book(&symbol, account, BOOK_DEPTH)).await?;
+    let book = desk
+        .call(move |engine| {
+            let auction = engine.auction_so_far(&symbol);
+            engine.book(&symbol, account, BOOK_DEPTH).map(|book| BookView { book, auction })
+        })
+        .await?;
     Ok(Json(book.ok_or(Error::NotFound("symbol"))?))
 }
 
@@ -1002,6 +1015,8 @@ struct InstrumentView {
     /// Bond interest that a buyer pays on top of the price, for one bond.
     accrued: Money,
     next_dividend: Option<Dividend>,
+    /// The price of the latest closing auction, for stocks.
+    last_close: Option<Price>,
     /// Model estimates, for options, bonds and swaps.
     volatility: Option<f64>,
     greeks: Option<Greeks>,
@@ -1030,6 +1045,7 @@ async fn whole_market(State(desk): State<Desk>) -> ApiResult<Json<MarketView>> {
                         instrument: instrument.clone(),
                         quote: Prices { bid, ask, bid_size, ask_size },
                         accrued: instrument.accrued(engine.date()),
+                        last_close: engine.last_close(&instrument.symbol),
                         next_dividend: market::next_dividend(&instrument.symbol, engine.date()),
                         volatility,
                         greeks,
