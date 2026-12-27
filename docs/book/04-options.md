@@ -471,3 +471,5 @@ stock moves. The loop then writes each step over the previous one, so the whole 
    *diverging*.
 
 </details>
+
+Next: [5. Futures](05-futures.md)

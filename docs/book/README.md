@@ -12,6 +12,7 @@ You need no knowledge of finance. If you have programmed before, in Java for exa
 | [2. The Rust you need](02-rust.md) | | Ten ideas that are enough to read the code |
 | [3. Stocks](03-stocks.md) | Bid and ask, selling short, dividends, volatility | One function for every trade |
 | [4. Options](04-options.md) | Calls and puts, insurance, spreads, volatility, the Greeks | `match`, `Option`, and a tree in an array |
+| [5. Futures](05-futures.md) | Margin, leverage, fair prices, protecting shares | One `match` arm for several cases, guards |
 
 ## How to study it
 

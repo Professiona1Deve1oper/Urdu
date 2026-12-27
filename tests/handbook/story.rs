@@ -48,6 +48,11 @@ pub fn table(titles: &[&str], rows: &[Vec<String>]) -> String {
     text
 }
 
+pub fn round(value: f64, places: i32) -> f64 {
+    let scale = 10_f64.powi(places);
+    (value * scale).round() / scale
+}
+
 /// One account, with every product of the app on Monday 4 January 2027.
 pub struct Story {
     pub engine: Engine,
@@ -151,6 +156,14 @@ impl Story {
             self.end_day();
         }
         assert_eq!(self.engine.date(), date(day), "it has to be a trading day");
+    }
+
+    /// Changes all interest rates by some basis points.
+    pub fn rates(&mut self, basis_points: f64) {
+        let mut rates = self.engine.rates().clone();
+        rates.curve.iter_mut().for_each(|point| point.rate += basis_points / 100.0);
+        self.engine.update_rates(rates);
+        self.follow();
     }
 
     pub fn ask(&self, symbol: &str) -> Price {
