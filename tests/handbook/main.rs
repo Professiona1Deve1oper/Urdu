@@ -14,6 +14,7 @@ mod futures;
 mod options;
 mod stocks;
 mod story;
+mod swaps;
 
 use std::{collections::BTreeSet, fs, path::Path};
 

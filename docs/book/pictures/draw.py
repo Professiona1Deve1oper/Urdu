@@ -60,7 +60,11 @@ def lines(data):
         axes.annotate(mark["text"], (mark["x"], mark["y"]), xytext=mark.get("move", [8, 9]),
                       textcoords="offset points", fontsize=10, color=TEXT, ha=mark.get("align", "left"))
     if len(data["series"]) > 1 and not alike:
-        axes.legend(frameon=True, framealpha=1, edgecolor="white", loc=data.get("legend", "best"))
+        if data.get("legend") == "below":
+            place = {"loc": "upper center", "bbox_to_anchor": (0.5, -0.17), "ncol": 2}
+        else:
+            place = {"loc": data.get("legend", "best")}
+        axes.legend(frameon=True, framealpha=1, edgecolor="white", **place)
     return figure
 
 

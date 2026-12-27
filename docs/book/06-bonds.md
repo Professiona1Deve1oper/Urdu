@@ -236,3 +236,5 @@ border between these two worlds is `Price::nearest`, and it is only crossed in o
 6. A higher rate gives a lower value. If the value is too high, the rate we tried is too low, so the answer is above `middle`.
 
 </details>
+
+Next: [7. Swaps](07-swaps.md)
