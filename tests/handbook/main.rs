@@ -9,6 +9,7 @@
 //! ```
 
 mod app;
+mod options;
 mod stocks;
 mod story;
 

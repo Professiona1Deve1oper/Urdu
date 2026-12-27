@@ -11,6 +11,7 @@ You need no knowledge of finance. If you have programmed before, in Java for exa
 | [1. How the app works](01-the-app.md) | The life of an order | How a program is put together, with diagrams |
 | [2. The Rust you need](02-rust.md) | | Ten ideas that are enough to read the code |
 | [3. Stocks](03-stocks.md) | Bid and ask, selling short, dividends, volatility | One function for every trade |
+| [4. Options](04-options.md) | Calls and puts, insurance, spreads, volatility, the Greeks | `match`, `Option`, and a tree in an array |
 
 ## How to study it
 

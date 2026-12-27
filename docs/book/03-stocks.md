@@ -271,3 +271,5 @@ than the interest you give up, or it was not worth the risk.
 6. Otherwise two orders could each pass the check and together spend more than you have.
 
 </details>
+
+Next: [4. Options](04-options.md)

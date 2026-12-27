@@ -153,19 +153,53 @@ impl Story {
         assert_eq!(self.engine.date(), date(day), "it has to be a trading day");
     }
 
+    pub fn ask(&self, symbol: &str) -> Price {
+        self.engine.quote(symbol).unwrap().ask
+    }
+
+    pub fn bid(&self, symbol: &str) -> Price {
+        self.engine.quote(symbol).unwrap().bid
+    }
+
+    pub fn instrument(&self, symbol: &str) -> &Instrument {
+        self.engine.instrument(symbol).unwrap()
+    }
+
     pub fn summary(&self) -> AccountSummary {
         self.engine.summary(1).unwrap()
     }
 
-    /// Adds a line to the table: what happened, and where the account stands now.
+    /// Adds a line to the table: what happened, and where the account stands now. Interest on
+    /// cash that is not used is left out, because it would hide what the example is about.
     pub fn note(&mut self, what: &str) {
         let summary = self.summary();
-        let (cash, all) = (summary.account.cash, summary.equity);
+        let is_ours = |recorded: &Recorded| matches!(recorded.event, Event::InterestPaid { .. });
+        let paid = self.engine.activity(1).iter().filter(|recorded| is_ours(recorded));
+        let idle: Money = paid
+            .map(|recorded| match recorded.event {
+                Event::InterestPaid { amount, .. } => amount,
+                _ => Money::ZERO,
+            })
+            .sum();
+        let (cash, all) = (summary.account.cash - idle, summary.equity - idle);
         let row = [amount(cash), amount(all - cash), amount(all), signed(all - self.start)];
         self.rows.push([what.to_owned()].into_iter().chain(row).collect());
     }
 
     pub fn told(&self) -> String {
         table(&["What happens", "#Cash", "#Positions", "#Together", "#Profit"], &self.rows)
+    }
+
+    /// Trades several things at once: all of them or none.
+    pub fn together(&mut self, legs: &[(&str, i64)]) {
+        self.placed += 1;
+        let legs: Vec<_> = legs.iter().map(|(symbol, qty)| (symbol.to_string(), *qty)).collect();
+        self.engine.place_together(1, &format!("s{}", self.placed), &legs).unwrap();
+    }
+
+    /// What the trades have earned after fees, without interest on the rest of the cash.
+    pub fn earned(&self) -> Money {
+        let summary = self.summary();
+        summary.realized + summary.unrealized - summary.account.fees
     }
 }
