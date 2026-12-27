@@ -11,7 +11,7 @@ const DAYS_IN_YEAR: f64 = 252.0;
 pub struct Performance {
     /// Oldest first.
     pub days: Vec<Day>,
-    /// In percent, since the account was opened.
+    /// In percent, over all of these days.
     pub total_return: f64,
     /// The largest fall from a high point to a later low point, in percent.
     pub largest_fall: f64,
@@ -35,8 +35,9 @@ pub fn of(engine: &Engine, account: AccountId) -> Result<Performance, Error> {
     Ok(measure(deposited, engine.statements(account)))
 }
 
-fn measure(deposited: Money, statements: &[Statement]) -> Performance {
-    let mut previous = deposited;
+/// Starts with what the account was worth before the first of these days.
+pub fn measure(start: Money, statements: &[Statement]) -> Performance {
+    let mut previous = start;
     let days: Vec<Day> = statements
         .iter()
         .map(|&Statement { date, equity, .. }| {
@@ -47,7 +48,7 @@ fn measure(deposited: Money, statements: &[Statement]) -> Performance {
         })
         .collect();
 
-    let (mut peak, mut largest_fall) = (deposited, 0.0_f64);
+    let (mut peak, mut largest_fall) = (start, 0.0_f64);
     for day in &days {
         peak = peak.max(day.equity);
         largest_fall = largest_fall.max(percent(peak - day.equity, peak));
@@ -58,7 +59,7 @@ fn measure(deposited: Money, statements: &[Statement]) -> Performance {
     let volatility =
         (days.len() >= 5).then(|| (squares / (count - 1.0)).sqrt() * DAYS_IN_YEAR.sqrt());
     Performance {
-        total_return: percent(previous - deposited, deposited),
+        total_return: percent(previous - start, start),
         largest_fall,
         volatility,
         best: days.iter().copied().max_by_key(|day| day.change),

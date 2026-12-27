@@ -37,6 +37,7 @@ use crate::{
     past::{self, Replays},
     performance::{self, Performance},
     pricing::Greeks,
+    report::{self, MonthReport},
     scenario::{Portfolio, RiskReport},
     strategy::{self, Payoff},
 };
@@ -59,6 +60,10 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/", get(|| async { Html(include_str!("../static/index.html")) }))
         .route("/chart.js", get(|| async { script(include_str!("../static/chart.js")) }))
         .route("/app.js", get(|| async { script(include_str!("../static/app.js")) }))
+        .route("/common.js", get(|| async { script(include_str!("../static/common.js")) }))
+        .route("/common.css", get(|| async { style(include_str!("../static/common.css")) }))
+        .route("/report", get(|| async { Html(include_str!("../static/report.html")) }))
+        .route("/report.js", get(|| async { script(include_str!("../static/report.js")) }))
         .route("/health", get(health))
         .route("/api/market", get(whole_market))
         .route("/api/market/volatility/{symbol}", get(volatility))
@@ -81,6 +86,7 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
         .route("/api/accounts/{id}/performance", get(performance))
         .route("/api/accounts/{id}/past", get(look_back))
         .route("/api/accounts/{id}/profit", get(explain_profit))
+        .route("/api/accounts/{id}/report", get(monthly_report))
         .route("/api/accounts/{id}/trades.csv", get(trades_file))
         .route("/api/accounts/{id}/days.csv", get(days_file))
         .route("/api/accounts/{id}/scenario", post(run_scenario))
@@ -107,6 +113,10 @@ pub fn router(desk: Desk, bot: SharedBot, history: SharedHistory) -> Router {
 
 fn script(source: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], source)
+}
+
+fn style(source: &'static str) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], source)
 }
 
 /// Stops other websites open in the trader's browser from sending orders to this server.
@@ -1325,6 +1335,33 @@ async fn explain_profit(
 ) -> ApiResult<Json<Breakdown>> {
     let (Path(id), Query(Of { date })) = (id?, filter?);
     Ok(Json(desk.call(move |engine| explain::of(engine, id, date)).await??))
+}
+
+#[derive(Deserialize)]
+struct OfMonth {
+    month: Option<String>,
+}
+
+/// A month on one page. Without a month, it is the latest one with a day that has ended.
+async fn monthly_report(
+    State(desk): State<Desk>,
+    id: Id,
+    filter: Result<Query<OfMonth>, QueryRejection>,
+) -> ApiResult<Json<MonthReport>> {
+    let (Path(id), Query(OfMonth { month })) = (id?, filter?);
+    let first = |text: String| {
+        let bad = |_| Error::Invalid(format!("\"{text}\" is not a month like 2027-01"));
+        format!("{text}-01").parse::<Date>().map_err(bad)
+    };
+    let month = month.map(first).transpose()?;
+    let mut report = desk.call(move |engine| report::of(engine, id, month)).await??;
+    // One day at a time, so that orders never wait for the whole month.
+    let mut days = Vec::new();
+    for date in report.performance.days.iter().map(|day| day.date) {
+        days.push(desk.call(move |engine| explain::of(engine, id, Some(date))).await??);
+    }
+    report.causes = explain::together(days);
+    Ok(Json(report))
 }
 
 async fn performance(State(desk): State<Desk>, id: Id) -> ApiResult<Json<Performance>> {

@@ -7,6 +7,7 @@ use urdu::{
     explain::{self, Breakdown, Cause},
     fix::orders,
     market::{self, History, View},
+    report,
     scenario::Portfolio,
     strategy,
 };
@@ -459,6 +460,114 @@ fn the_breakdown_tells_volatility_from_the_stock() {
     assert!(moved(Cause::Trades, None).abs() < 30.0, "{after:?}");
     assert_eq!(part(&after, Cause::Volatility, Some("ATLS")), 0.0);
     check_breakdowns(&desk.engine, 1);
+}
+
+// ---- Finished trades and the monthly report ----
+
+#[test]
+fn a_trade_lasts_until_the_position_is_closed() {
+    let mut desk = desk();
+    desk.stock();
+    desk.quote("NOVA", "100.00", "100.10");
+    desk.trade("NOVA", Buy, 10);
+    desk.trade("NOVA", Buy, 20);
+    desk.quote("NOVA", "110.00", "110.10");
+    desk.trade("NOVA", Sell, 5);
+    let open = desk.engine.trades(1);
+    assert_eq!((open.len(), open[0].closed, open[0].qty), (1, None, 30));
+
+    // One order closes the rest and goes short. The fee is divided between both trades.
+    desk.trade("NOVA", Sell, 75);
+    let trades = desk.engine.trades(1);
+    let [long, short] = &trades[..] else { panic!("{trades:?}") };
+    assert_eq!((long.closed, long.is_short), (Some(date("2027-01-04")), false));
+    assert_eq!(long.gained, money("297.00"));
+    assert_eq!(long.profit, long.gained - long.fees);
+    assert_eq!((short.closed, short.is_short, short.qty), (None, true, 50));
+    assert_eq!(long.fees + short.fees, desk.summary().account.fees);
+
+    desk.engine.split("NOVA", 2).unwrap();
+    assert_eq!(desk.engine.trades(1)[1].qty, 100);
+}
+
+/// What the trades of an account add up to is what its books say.
+fn check_trades(engine: &Engine, account: AccountId) {
+    let trades = engine.trades(account);
+    let sum = |part: fn(&Trade) -> Money| trades.iter().map(part).sum::<Money>();
+    let summary = engine.summary(account).unwrap();
+    assert_eq!(sum(|trade| trade.gained), summary.realized);
+    assert_eq!(sum(|trade| trade.fees), summary.account.fees);
+    let open = trades.iter().filter(|trade| trade.closed.is_none()).count();
+    let held = summary.account.positions.values().filter(|position| position.qty != 0);
+    assert_eq!(open, held.count());
+}
+
+/// Each month begins where the last one ended, and its causes add up.
+fn check_months(engine: &Engine, account: AccountId) {
+    let days = engine.statements(account);
+    let Some(last) = days.last() else { return };
+    let months = report::of(engine, account, None).unwrap().months;
+    let mut value = engine.account(account).unwrap().deposited;
+    let (mut fees, mut count) = (Money::ZERO, 0);
+    for month in months {
+        let report = report::of(engine, account, Some(month)).unwrap();
+        assert_eq!(report.start, value);
+        assert_eq!(report.is_complete, engine.date() >= month.add_months(1));
+        let dates = report.performance.days.iter().map(|day| day.date);
+        let causes =
+            explain::together(dates.map(|date| explain::of(engine, account, Some(date)).unwrap()));
+        assert_eq!(causes.iter().map(|part| part.amount).sum::<Money>(), report.change);
+        let in_month = |fill: &&Fill| {
+            let date = engine.date_of(fill.seq);
+            date.first_of_month() == month && date <= report.to
+        };
+        let all = engine.fills(account);
+        let paid: Money = all.iter().filter(in_month).map(|fill| fill.fee).sum();
+        assert_eq!(report.fees, paid);
+        assert_eq!(report.trades.fills, all.iter().filter(in_month).count());
+        value = report.end;
+        fees += report.fees;
+        count += report.performance.days.len();
+    }
+    assert_eq!((value, fees, count), (last.equity, last.fees, days.len()));
+}
+
+#[test]
+fn a_month_fits_on_one_page() {
+    fastrand::seed(4);
+    let mut desk = full_market("100000");
+    assert!(report::of(&desk.engine, 1, None).is_err());
+    desk.trade("NOVA", Buy, 20);
+    desk.trade("QNTM", Buy, 10);
+    desk.trade("ORBT", Sell, 10);
+    while desk.engine.date() < date("2027-02-03") {
+        market::next_day(&mut desk.engine).unwrap();
+        if desk.engine.date() == date("2027-01-20") {
+            desk.trade("QNTM", Sell, 10);
+            desk.trade("ORBT", Buy, 10);
+        }
+    }
+    let january = report::of(&desk.engine, 1, Some(date("2027-01-01"))).unwrap();
+    assert_eq!((january.from, january.to), (date("2027-01-04"), date("2027-01-29")));
+    assert!(january.is_complete);
+    assert_eq!((january.start, january.trades.finished), (money("100000"), 2));
+    let shown = january.trades.best.iter().chain(&january.trades.worst);
+    assert_eq!(shown.map(|trade| trade.profit).sum::<Money>(), january.trades.profit);
+    // NOVA was split, and is worth what it cost that evening.
+    let [nova] = &january.holdings[..] else { panic!("{:?}", january.holdings) };
+    assert_eq!((nova.symbol.as_str(), nova.qty), ("NOVA", 40));
+    let (_, close) = desk.engine.market_close(january.to).unwrap();
+    assert_eq!(nova.price, Some(close.prices["NOVA"]));
+
+    let february = report::of(&desk.engine, 1, None).unwrap();
+    assert_eq!((february.month, february.is_complete), (date("2027-02-01"), false));
+    assert_eq!((february.trades.finished, february.to), (0, date("2027-02-02")));
+    assert!(report::of(&desk.engine, 1, Some(date("2027-03-01"))).is_err());
+    check_months(&desk.engine, 1);
+    // What happens later does not change it.
+    desk.trade("NOVA", Sell, 40);
+    market::next_day(&mut desk.engine).unwrap();
+    assert_eq!(report::of(&desk.engine, 1, Some(date("2027-01-01"))).unwrap(), january);
 }
 
 // ---- Using options early ----
@@ -1892,6 +2001,8 @@ fn trade_at_random(seed: u64) -> BTreeSet<String> {
     assert!(replayed.repos(desk.account).eq(desk.engine.repos(desk.account)));
     assert!(replayed.alerts(desk.account).eq(desk.engine.alerts(desk.account)));
     check_breakdowns(&desk.engine, desk.account);
+    check_trades(&desk.engine, desk.account);
+    check_months(&desk.engine, desk.account);
     assert!(replayed.hedges(None).eq(desk.engine.hedges(None)));
     assert!(replayed.pairs(desk.account).eq(desk.engine.pairs(desk.account)));
     for pair in desk.engine.pairs(desk.account) {

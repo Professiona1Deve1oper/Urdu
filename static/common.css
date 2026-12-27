@@ -1,0 +1,58 @@
+/* What the trading screen and the monthly report share. */
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f4f5f2, #14171a);
+  --panel: light-dark(#ffffff, #1c2024);
+  --line: light-dark(#dcdfd8, #30363c);
+  --text: light-dark(#1b2126, #e6e9eb);
+  --quiet: light-dark(#5b656d, #9aa5ad);
+  --buy: light-dark(#0b6b57, #4cc3a5);
+  --sell: light-dark(#b23a26, #f08a72);
+  --on-side: light-dark(#ffffff, #14171a);
+  --focus: light-dark(#2557c7, #8db1ff);
+  --line-1: light-dark(#2f66d8, #5f8df0);
+  --mark-buy: light-dark(#0f9a74, #1f9d80);
+  --mark-sell: light-dark(#b8391f, #d9634a);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 1px solid var(--line); border-radius: 5px; padding: 5px 11px; }
+button:hover { border-color: var(--quiet); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+h1 { font-size: 19px; margin: 0; }
+h2 { font-size: 14px; margin: 0; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 7px 14px; white-space: nowrap; }
+th { font-weight: 500; color: var(--quiet); font-size: 13px; }
+tbody tr { border-top: 1px solid var(--line); }
+.n { text-align: right; }
+.quiet { color: var(--quiet); }
+.up, .buy { color: var(--buy); }
+.down, .sell { color: var(--sell); }
+.name { white-space: normal; min-width: 150px; }
+.empty { padding: 18px 14px; color: var(--quiet); }
+.totals-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 0; padding: 12px 14px; gap: 12px; }
+.totals-row dt { color: var(--quiet); font-size: 13px; }
+.totals-row dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.chart { position: relative; }
+.chart svg { display: block; max-width: 100%; touch-action: pan-y; }
+.chart text { fill: var(--quiet); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart .end { fill: var(--text); font-weight: 600; }
+.chart .halo { paint-order: stroke; stroke: var(--panel); stroke-width: 4px; }
+.chart .grid { stroke: var(--line); }
+.chart .hair { stroke: var(--quiet); }
+.chart .reference { stroke: var(--quiet); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart .series { fill: none; stroke: var(--line-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .second { fill: none; stroke: var(--quiet); stroke-width: 2; stroke-linejoin: round; }
+.bar { position: relative; min-width: 120px; height: 12px; }
+.bar::before { content: ''; position: absolute; left: 50%; top: -3px; bottom: -3px; border-left: 1px solid var(--line); }
+.bar i { position: absolute; top: 0; bottom: 0; left: 50%; border-radius: 0 3px 3px 0; background: var(--mark-buy); }
+.bar i.down { left: auto; right: 50%; border-radius: 3px 0 0 3px; background: var(--mark-sell); }
+@media (max-width: 700px) { #profit :is(th, td):nth-child(2) { display: none; } .bar { min-width: 80px; } }
+.chart .dot { fill: var(--line-1); stroke: var(--panel); stroke-width: 2; }
+.readout { position: absolute; top: 8px; display: grid; padding: 6px 9px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; pointer-events: none; white-space: nowrap; font-size: 13px; }
+.readout span { color: var(--quiet); }
+[hidden] { display: none !important; }

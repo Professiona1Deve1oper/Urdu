@@ -9,6 +9,7 @@
 //! * [`past`] replays the events to show an account as it was at any moment.
 //! * [`strategy`] shows what options and shares earn together.
 //! * [`explain`] tells where a day's profit came from.
+//! * [`report`] puts a month of an account on one page.
 //! * [`export`] writes files for spreadsheets.
 //! * [`hedge`] keeps accounts independent of a stock.
 //! * [`bot`] is an optional trading bot with an account of its own.
@@ -28,5 +29,6 @@ pub mod market;
 pub mod past;
 pub mod performance;
 pub mod pricing;
+pub mod report;
 pub mod scenario;
 pub mod strategy;

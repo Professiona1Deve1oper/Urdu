@@ -2,39 +2,19 @@
 
 use std::fmt::Write;
 
-use crate::domain::{AccountId, Date, Engine, Error, Event, Side};
+use crate::domain::{AccountId, Date, Engine, Error, Fill, Side};
 
 /// Every fill of an account, oldest first.
 pub fn trades(engine: &Engine, account: AccountId) -> Result<String, Error> {
     engine.account(account)?;
-    let mut fills: Vec<_> = engine
-        .orders(account)
-        .flat_map(|order| {
-            // An option changes its symbol when its stock is split.
-            let mut symbol = "";
-            engine.order_history(order.id).iter().map(move |recorded| {
-                match &recorded.event {
-                    Event::OrderAccepted { request, .. } => symbol = &request.symbol,
-                    Event::OrderSplit { symbol: new, .. } => symbol = new,
-                    _ => {}
-                }
-                (order, symbol, recorded)
-            })
-        })
-        .collect();
-    fills.sort_by_key(|(_, _, recorded)| recorded.seq);
-
     let mut file = String::from(
         "Trading day,Time (UTC),Order,Symbol,Name,Side,Quantity,Price,Value,Bond interest,Fee\n",
     );
-    for (order, symbol, recorded) in fills {
-        let Event::OrderFilled { qty, price, fee, accrued, .. } = &recorded.event else {
-            continue;
-        };
+    for Fill { order, symbol, seq, at, qty, price, fee, accrued } in engine.fills(account) {
         let instrument = engine.instrument(symbol).ok_or(Error::NotFound("symbol"))?;
         let side = if order.request.side == Side::Buy { "Buy" } else { "Sell" };
-        let (day, time, id) = (engine.date_of(recorded.seq), clock(recorded.at), order.id);
-        let (name, value) = (quoted(&instrument.name), instrument.value(*price, *qty as i64));
+        let (day, time, id) = (engine.date_of(seq), clock(at), order.id);
+        let (name, value) = (quoted(&instrument.name), instrument.value(price, qty as i64));
         writeln!(
             file,
             "{day},{time},{id},{symbol},{name},{side},{qty},{price},{value},{accrued},{fee}"

@@ -317,6 +317,24 @@ async fn volatility_is_kept_after_a_restart() {
 }
 
 #[tokio::test]
+async fn the_monthly_report_is_a_page() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = start_new(&folder.path().join("urdu.db")).await;
+    let (status, _) = send(&app, "GET", "/api/accounts/1/report", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    send(&app, "POST", "/api/day/end", json!({})).await;
+    let report = get(&app, "/api/accounts/1/report").await;
+    assert_eq!((&report["month"], &report["to"]), (&json!("2027-01-01"), &json!("2027-01-04")));
+    assert_eq!(get(&app, "/api/accounts/1/report?month=2027-01").await, report);
+    let (status, _) = send(&app, "GET", "/api/accounts/1/report?month=2027", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for path in ["/report", "/report.js", "/common.js", "/common.css"] {
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(request).await.unwrap().status(), StatusCode::OK, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn an_option_is_used_over_http() {
     let folder = tempfile::tempdir().unwrap();
     let app = start_new(&folder.path().join("urdu.db")).await;

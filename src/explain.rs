@@ -5,7 +5,7 @@
 //! valuing what the account held that evening after each step. Whatever is left was not caused by
 //! the market: trades of the day itself, and the gap between bid and ask.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -109,6 +109,17 @@ pub fn of(engine: &Engine, account: AccountId, date: Option<Date>) -> Result<Bre
         total: end.equity - start.equity,
         parts,
     })
+}
+
+/// The causes of several days, each added up.
+pub fn together(days: impl IntoIterator<Item = Breakdown>) -> Vec<Part> {
+    let mut sums: BTreeMap<(u8, Option<String>), (Cause, Money)> = BTreeMap::new();
+    for Part { cause, symbol, amount } in days.into_iter().flat_map(|day| day.parts) {
+        sums.entry((cause as u8, symbol)).or_insert((cause, Money::ZERO)).1 += amount;
+    }
+    let parts =
+        sums.into_iter().map(|((_, symbol), (cause, amount))| Part { cause, symbol, amount });
+    parts.filter(|part| part.amount != Money::ZERO).collect()
 }
 
 /// What the account held on the evening of one of its statements.

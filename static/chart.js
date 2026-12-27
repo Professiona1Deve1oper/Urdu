@@ -30,14 +30,13 @@ function ticks(low, high, step) {
  *   lines:  [{ y, text }],        dashed reference lines
  *   second: [{ x, y }],           a quieter line to compare with
  *   endText,                      the label at the end of the line, if not its last value
- *   xTicks: [{ x, text }], xText: (x) => text, yText: (y) => text, dots: boolean
+ *   xTicks: [{ x, text }], xText: (x) => text, yText: (y) => text, dots: boolean, height
  * })
  * Calling it again on the same target redraws it and keeps the crosshair where it was.
  */
-function lineChart(target, { label, points, marks = [], lines = [], second = [], endText, xTicks, xText, yText, dots = false }) {
+function lineChart(target, { label, points, marks = [], lines = [], second = [], endText, xTicks, xText, yText, dots = false, height = 250 }) {
   const state = (target.chartState ??= { focus: null });
   const width = Math.max(target.clientWidth, 260);
-  const height = 250;
   // The latest value is written to the right of the line.
   const longest = (endText ?? points.at(-1)?.text ?? '').length;
   const edge = { top: 14, right: Math.max(68, longest * 7.5 + 14), bottom: 26, left: 58 };

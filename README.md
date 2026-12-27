@@ -200,6 +200,10 @@ dividends and fees. The total comes from the books and is exact. To divide it, t
 before is moved to that of the day one cause at a time, and what you held is valued after each step. What is
 left over is put down to your trades of the day and the gap between bid and ask.
 
+**Monthly report.** Open it from the performance tab. It puts a month on one page: what the account gained
+or lost and why, its best and worst finished trades, fees, and what it held at the end. Print it or save it as
+a PDF. A trade counts from opening a position until nothing of it is left, with its dividends, interest and fees.
+
 **Looking back.** The **Look back** tab shows the account right after any of its events: its cash, what it
 held and which orders were open. Go through them with **Back** and **Forward** to see what each one changed.
 None of this was saved. It is worked out again from the events, in the same way as at every start. Prices are not
@@ -282,6 +286,7 @@ Prices and amounts are text, such as `"187.40"`, so they are never rounded.
 | `GET /api/accounts/{id}/risk` | Profit or loss in a set of scenarios |
 | `POST /api/accounts/{id}/scenario` | The same for your own scenario, such as `{"stocks": -10, "rates": 50}` |
 | `POST /api/blocks` | One order for several accounts: like an order, but with `"shares": [{"account": 1, "qty": 100}, ...]` |
+| `GET /api/accounts/{id}/report?month=2027-01` | A month on one page. Without `month`, the latest one |
 | `POST /api/accounts/{id}/use` | Use options that you hold: `{"symbol": "NOVA-15JAN27-185C", "qty": 1}` |
 | `POST /api/accounts/{id}/hedge` | Keep the account independent of a stock: `{"symbol": "NOVA", "band": 10}` trades once it gains and loses like 10 shares or more. `null` turns it off |
 | `POST /api/accounts/{id}/rebalance` | Bring stocks to a part of the account's value, in whole percent: `{"client_order_id": "r1", "targets": {"NOVA": 20, "ATLS": 0}}`. Stocks you leave out stay as they are |
@@ -375,7 +380,7 @@ the settings to connect with:
   `src/domain/pair.rs` trades one stock against another, `src/domain/rebalance.rs` divides the money, and `src/domain/block.rs` shares orders fairly.
 - `src/bot.rs` is the trading bot. It is off after every restart until you start it.
 - `src/market.rs` simulates prices, `src/scenario.rs` estimates risk, `src/strategy.rs` works out what
-  options earn, `src/performance.rs` looks back at each day, `src/past.rs` at each event, `src/explain.rs` says where profits came from,
+  options earn, `src/performance.rs` looks back at each day, `src/past.rs` at each event, `src/explain.rs` says where profits came from, `src/report.rs` puts a month on one page,
   `src/hedge.rs` hedges automatically, and `src/export.rs` writes the files for
   spreadsheets. `src/api.rs` is the HTTP interface, and the trading screen is in `static`.
 

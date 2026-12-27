@@ -22,6 +22,7 @@ mod settlement;
 mod split;
 mod statement;
 mod summary;
+mod trades;
 
 pub use account::{Account, Limits, Period, Position, Stop};
 pub use alert::{Alert, AlertId};
@@ -45,6 +46,7 @@ pub use risk::Rejection;
 pub use split::SPLITS;
 pub use statement::{MarketClose, Statement};
 pub use summary::{AccountSummary, PositionSummary};
+pub use trades::{Fill, Trade};
 
 pub type AccountId = u64;
 pub type Qty = u64;

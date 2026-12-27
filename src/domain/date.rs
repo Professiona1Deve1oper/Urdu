@@ -48,6 +48,11 @@ impl Date {
         Date::new(total.div_euclid(12), total.rem_euclid(12) as u32 + 1, day)
     }
 
+    pub fn first_of_month(self) -> Date {
+        let (year, month, _) = self.parts();
+        Date::new(year, month, 1)
+    }
+
     /// 0 is Monday and 6 is Sunday.
     pub fn weekday(self) -> i32 {
         (self.0 + 3).rem_euclid(7)
