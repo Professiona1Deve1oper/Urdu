@@ -24,6 +24,12 @@ There are no logins, so keep it on your own computer. Anyone who can reach the s
 New to this? The [learning guide](docs/guide.md) has short lessons to try, with the code behind
 each one.
 
+## Learn from it
+
+- [The Urdu book](docs/book/README.md) explains the finance and the Rust from the beginning, with worked examples,
+  diagrams and exercises.
+- [The guide](docs/guide.md) has short experiments to try on the screen.
+
 ## The products
 
 | | One unit is | You pay |

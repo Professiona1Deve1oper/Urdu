@@ -7,10 +7,10 @@ use super::{
     engine::{conflict, invalid, is_bond, is_swap},
 };
 
-/// An account is closed out when it has lost this share of its margin, in basis points.
 /// How much less than the market rate cash earns, and how much more debt costs.
 const DEPOSIT_DISCOUNT_BPS: i64 = 50;
 const LOAN_MARKUP_BPS: i64 = 150;
+/// An account is closed out when it has lost this share of its margin, in basis points.
 const MARGIN_CALL_BPS: u32 = 2_500;
 /// Borrowers pay this much over the middle repo rate, and lenders get this much less.
 const REPO_SPREAD_BPS: u32 = 5;
