@@ -10,6 +10,7 @@
 
 mod app;
 mod bonds;
+mod currencies;
 mod futures;
 mod options;
 mod stocks;

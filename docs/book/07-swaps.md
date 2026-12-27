@@ -220,3 +220,5 @@ see where a copy is made.
 6. 3, and 5.
 
 </details>
+
+Next: [8. Currencies](08-currencies.md)

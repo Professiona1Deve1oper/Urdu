@@ -15,6 +15,7 @@ You need no knowledge of finance. If you have programmed before, in Java for exa
 | [5. Futures](05-futures.md) | Margin, leverage, fair prices, protecting shares | One `match` arm for several cases, guards |
 | [6. Bonds](06-bonds.md) | The value of time, the yield curve, duration, coupons | Iterators, tuples, and searching for an answer |
 | [7. Swaps](07-swaps.md) | Fixed against floating, protecting bonds and loans | Signs, overflow, changing a copy |
+| [8. Currencies](08-currencies.md) | Pairs, pips, protecting an invoice | Whole numbers for prices, `derive` |
 
 ## How to study it
 
