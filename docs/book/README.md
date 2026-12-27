@@ -13,6 +13,7 @@ You need no knowledge of finance. If you have programmed before, in Java for exa
 | [3. Stocks](03-stocks.md) | Bid and ask, selling short, dividends, volatility | One function for every trade |
 | [4. Options](04-options.md) | Calls and puts, insurance, spreads, volatility, the Greeks | `match`, `Option`, and a tree in an array |
 | [5. Futures](05-futures.md) | Margin, leverage, fair prices, protecting shares | One `match` arm for several cases, guards |
+| [6. Bonds](06-bonds.md) | The value of time, the yield curve, duration, coupons | Iterators, tuples, and searching for an answer |
 
 ## How to study it
 

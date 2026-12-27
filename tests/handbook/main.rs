@@ -9,6 +9,7 @@
 //! ```
 
 mod app;
+mod bonds;
 mod futures;
 mod options;
 mod stocks;

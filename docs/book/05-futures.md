@@ -192,7 +192,7 @@ only which stocks are better than the rest. The **Pairs** view of the app is the
 
 ### Example 7: a bet on interest rates
 
-The note future follows a bond. Bonds fall when interest rates rise, and the next chapter explains why. A *basis point* is a hundredth of a
+The note future follows a bond. Bonds fall when interest rates rise, and [the next chapter](06-bonds.md) explains why. A *basis point* is a hundredth of a
 percent, so +25 means that rates go from 4.00% to 4.25%:
 
 <!-- note -->
@@ -270,3 +270,5 @@ rule decides about somebody's money, it should give the same answer on every com
 6. The profit of today would be paid again tomorrow, and the day after that.
 
 </details>
+
+Next: [6. Bonds](06-bonds.md)
