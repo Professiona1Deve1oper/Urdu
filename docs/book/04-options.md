@@ -124,7 +124,7 @@ A fifth of 130.00 is 26.00, times 100 shares. The last cent makes sure that roun
 
 ## Building with options
 
-Options become really useful when you combine them. The **Strategy** tab draws the profit of any combination before you
+Options become really useful when you combine them. The **Strategies** tab draws the profit of any combination before you
 trade it.
 
 ### Example 4: insurance
@@ -439,9 +439,16 @@ stock moves. The loop then writes each step over the previous one, so the whole 
 
 ## Try it on the screen
 
+![The options on QNTM, and the risk of two calls](pictures/app-options.png)
+
+Calls are on the left, puts on the right, and the strikes in the middle. Find the row for 130.00. Below is the **Risk** tab of an account that bought two of these calls: they
+move like 117 shares, become like 4.9 shares more if QNTM rises by 1%, and lose 14.48 a day. That is delta, gamma and theta in plain words.
+
+Prices are random, so yours will be different.
+
 1. Open **Options**, choose QNTM, and find the strike closest to the price. Compare the price of the call and the put.
 2. Buy one call. Look at **Exposure to each stock** in the **Risk** tab. It shows about 50 shares, although you own none.
-3. In the **Strategy** tab, build the spread of example 6. Compare the chance of a profit with what you can win and lose.
+3. In the **Strategies** tab, build the spread of example 6. Compare the chance of a profit with what you can win and lose.
 4. Buy a call that ends soon and press **End day** a few times. The profit breakdown under **Performance** has a line *Time
    passed*.
 

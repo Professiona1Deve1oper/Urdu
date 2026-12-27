@@ -17,6 +17,7 @@ mod repos;
 mod stocks;
 mod story;
 mod swaps;
+mod together;
 
 use std::{collections::BTreeSet, fs, path::Path};
 

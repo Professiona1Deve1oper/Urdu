@@ -173,6 +173,12 @@ engine is built like this, as you saw in [chapter 1](01-the-app.md#why-save-even
 
 ## Try it on the screen
 
+![The repo desk with one open loan](pictures/app-repos.png)
+
+The form tells you what you will get before you agree. Below it is an open loan: 19,568.83 for 20 bonds, at 4.16%, until 14 January.
+
+Prices are random, so yours will be different.
+
 1. Buy 50 of `GOV-JAN29`, open the **Repo desk**, and borrow against them for 7 days. Check the amount and the interest by hand.
 2. Try to sell the bonds.
 3. Do the loop of example 3 until the app refuses.
@@ -199,3 +205,5 @@ engine is built like this, as you saw in [chapter 1](01-the-app.md#why-save-even
 6. The function goes on to call `self.record(...)`, which changes `self`. That is not allowed while something still borrows a part of it. With its own copy, nothing is borrowed any more.
 
 </details>
+
+Next: [10. All together](10-together.md)

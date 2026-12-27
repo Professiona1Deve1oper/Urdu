@@ -195,6 +195,12 @@ see where a copy is made.
 
 ## Try it on the screen
 
+![The swaps, and a position of two](pictures/app-swaps.png)
+
+The market rate of every swap is below its fixed rate here, so all prices are above 100. The two swaps in the account are about 201,000 of somebody's money, but only 4,027.20 of margin is set aside.
+
+Prices are random, so yours will be different.
+
 1. Open **Swaps** and compare the market rates with the yield curve below.
 2. Buy 5 of `SWAP-JAN32`. In **Risk**, *Your own scenario*, let interest rates fall by one point and press **Estimate**. Compare it with 5 times example 2.
 3. End the day and find the payment under **Activity**.

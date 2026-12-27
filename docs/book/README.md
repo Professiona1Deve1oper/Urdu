@@ -17,6 +17,9 @@ You need no knowledge of finance. If you have programmed before, in Java for exa
 | [7. Swaps](07-swaps.md) | Fixed against floating, protecting bonds and loans | Signs, overflow, changing a copy |
 | [8. Currencies](08-currencies.md) | Pairs, pips, protecting an invoice | Whole numbers for prices, `derive` |
 | [9. Repos](09-repos.md) | Borrowing against bonds, haircuts, leverage | `?`, enums instead of booleans, decide first and record later |
+| [10. All together](10-together.md) | Risk, bad days, where a profit came from | Building a product of your own, led by the compiler |
+
+Any word you do not know is in the [glossary](glossary.md).
 
 ## How to study it
 
@@ -35,3 +38,4 @@ screen, without the explanations.
 Yes. The tables are not typed in. The engine of the app works them out, and a test fails if one of them no longer matches the
 program. The same test checks that every piece of code in here is really in the source. It is in `tests/handbook`.
 The examples use round prices, like 100.00 for a share, so that you can check them in your head. On the screen you will see others.
+The pictures of the app are screenshots, taken once, and not checked by the test.

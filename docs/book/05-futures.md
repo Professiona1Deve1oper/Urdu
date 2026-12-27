@@ -240,6 +240,12 @@ rule decides about somebody's money, it should give the same answer on every com
 
 ## Try it on the screen
 
+![The futures, and a position in two of them](pictures/app-futures.png)
+
+*One contract* is how much you really move, and *Margin* is all that is set aside for it. This account has sold one index future and bought one of oil.
+
+Prices are random, so yours will be different.
+
 1. Open **Futures** and compare the prices of the two index contracts with example 4.
 2. Buy one `OIL` contract and look at your cash. Then press **End day**, and look again.
 3. Open an account with 10,000, buy one oil contract, and in **Risk**, under *Your own scenario*, let oil fall by 8%. Press **Make it happen**, and read

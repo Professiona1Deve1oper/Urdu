@@ -211,6 +211,12 @@ border between these two worlds is `Price::nearest`, and it is only crossed in o
 
 ## Try it on the screen
 
+![The bonds, with yield, duration and DV01](pictures/app-bonds.png)
+
+Compare the yields: the two companies pay the most. *Interest so far* is what has built up for each bond since its last coupon. The account below owns 20 bonds of the government and 5 of Verde Foods.
+
+Prices are random, so yours will be different.
+
 1. Open **Bonds** and compare the yields. Which bond pays the most, and why?
 2. Buy 10 of `GOV-JAN57`. In **Risk**, under *Your own scenario*, let interest rates rise by one point and press **Estimate**. Do the same with `GOV-JAN29`.
 3. Look at the **Yield curve** below the market, then end a few days and watch it move.

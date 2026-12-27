@@ -149,6 +149,12 @@ with zero.
 
 ## Try it on the screen
 
+![The three currency pairs, and a position in euros](pictures/app-currencies.png)
+
+10 units are 10,000 euros. They are worth 10,923.30 dollars, and 546.17 of that is margin.
+
+Prices are random, so yours will be different.
+
 1. Open **Currencies** and buy 10 units of `EURUSD`. How large is the spread in pips?
 2. In **Risk**, look at *If one thing moves*. What does a move of the dollar do to you?
 3. Sell 10 units of `GBPUSD` as well. You are now long the euro and short the pound. You have made your own pair, `EURGBP`, and the dollar hardly matters.

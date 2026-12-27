@@ -244,6 +244,13 @@ than the interest you give up, or it was not worth the risk.
 
 ## Try it on the screen
 
+![The app with three stocks](pictures/app-stocks.png)
+
+This is the app after a few trades. You own 100 shares of ATLS and 60 of NOVA, and you are short 50 of VRDE, so its quantity and value are negative. Only the short
+position needs margin: half of its value. The green triangle in the chart is where you bought ATLS. It has lost 200.00 since, from an average price of 84.19 to a bid of 82.19.
+
+Prices are random, so yours will be different.
+
 1. Buy 100 ATLS. Look at **Positions** at once: you are down by the spread and the fee.
 2. Sell 200 ATLS. You are now short 100. Look for the margin under **Set aside**.
 3. Place a limit order to buy 100 back, 1.00 below the price. Watch **Free to use** go down.
